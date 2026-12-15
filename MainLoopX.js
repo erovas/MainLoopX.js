@@ -163,7 +163,7 @@ export class MainLoopX {
 
     //#region Configuration
 
-    get config() { return { ...this.#config }; }
+    get config() { return Object.freeze({ ...this.#config }); }
 
     setConfig(key, value) {
         if (!(key in DEFAULT_CONFIG)) 
@@ -249,7 +249,7 @@ export class MainLoopX {
     get isPaused()  { return this.#lifecycle === Lifecycle.PAUSED; }
     get isIdle()    { return this.#lifecycle === Lifecycle.IDLE; }
     get FPS()       { return this.#state.fps; }
-    get state()     { return { ...this.#state }; }
+    get state()     { return Object.freeze({ ...this.#state }); }
     get errorState() {
         return Object.freeze({
             consecutive:     this.#lastFailedPhase ? (this.#errorCountsByPhase.get(this.#lastFailedPhase) ?? 0) : 0,
@@ -437,6 +437,13 @@ export class MainLoopX {
             }
             return true;
         }
+
+        payload = { ...payload };
+        
+        if (payload.state)
+            payload.state = Object.freeze({ ...payload.state });
+
+        Object.freeze(payload);
 
         const meta = PHASES[phase];
         let aborted = false;

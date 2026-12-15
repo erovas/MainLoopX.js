@@ -132,6 +132,8 @@ Every successful `setConfig` call emits `configchange` with `{ key, value, oldVa
 loop.on('fps', ({ fps }) => console.log(fps));
 ```
 
+All payloads are frozen. Handlers cannot mutate `payload.timeStep`, `payload.alpha`, `payload.state`, etc. — this protects subsequent handlers in the same phase from seeing poisoned values. Use your own closure, a class field, or the loop's `on('configchange')` to communicate between handlers.
+
 ### Frame phases — `canAbort: true`
 
 Returning `false` or throwing **aborts the rest of the frame**.
@@ -237,7 +239,7 @@ not stop the loop.
 
 ## State
 
-`loop.state` returns a **shallow copy** of internal state. Treat as read-only.
+`loop.state` returns a **frozen shallow copy** of internal state. The same applies to the `state` field in every event payload: handlers receive a frozen snapshot at the moment of dispatch. Attempting to mutate it (`state.frameDelta = 0`) throws TypeError in strict mode (ES modules) or fails silently in sloppy mode. **The internal state is never affected by handler mutations**.
 
 ```javascript
 {
