@@ -262,16 +262,16 @@ export class MainLoopX {
         if (this.#lifecycle === Lifecycle.RUNNING) 
             return this;
 
-        const now = performance.now();
-        if (this.#lifecycle === Lifecycle.IDLE) {
-            this.#resetTiming(now);
-            this.#firstFrameEmitted = false;
-            this.#wasPanicking = false;
-            this.#autoPaused = false;
-            this.#consecutiveErrors = 0;
-            this.#lastFailedPhase = null;
-        }
+        if (this.#lifecycle === Lifecycle.PAUSED) 
+            return this.resume();
 
+        const now = performance.now();
+        this.#resetTiming(now);
+        this.#firstFrameEmitted = false;
+        this.#wasPanicking = false;
+        this.#autoPaused = false;
+        this.#consecutiveErrors = 0;
+        this.#lastFailedPhase = null;
         this.#lifecycle = Lifecycle.RUNNING;
         this.#bindVisibility();
         this.#scheduleNext();
