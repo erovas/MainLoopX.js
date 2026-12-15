@@ -189,7 +189,7 @@ Returning `false` or throwing **aborts the rest of the frame**.
 | `false` on `canAbort: true` phase | Abort the current frame. |
 | `false` on `canAbort: false` phase | **Ignored.** |
 | `true` / other truthy values | Continue normally. |
-| `Promise` | Rejection is routed through error policy; **cannot abort the current frame** (already finished). |
+| `Promise` | Rejection is routed through error policy **unless the phase is `'error'`**, in which case it's logged and swallowed (loop guard). Cannot abort the current frame. |
 | `throw` | Applies error policy (see below). |
 
 ---
@@ -211,7 +211,11 @@ loop.setErrorPolicy(MainLoopX.ErrorPolicy.CONTINUE, { threshold: 20 });      // 
 
 **Threshold**: after `N` **consecutive** errors in the same phase, `stop()` is called regardless of policy. The counter resets when the offending phase later completes without error (or when its last handler is removed).
 
-**Loop guard**: the `'error'` phase is **never recursively dispatched**. If an `'error'` handler itself throws, it goes to `console.error` and is swallowed.
+**Loop guard**: the `'error'` phase is **never recursively dispatched**, whether
+the offending handler throws synchronously or returns a rejected promise. In
+both cases the error goes to `console.error` and is swallowed — it does not
+increment the consecutive-error counter, does not re-emit `'error'`, and does
+not stop the loop.
 
 `loop.errorState` returns `{ consecutive, lastFailedPhase, policy, threshold }`.
 

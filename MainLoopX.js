@@ -445,7 +445,14 @@ export class MainLoopX {
                     break;
                 }
                 if (result && typeof result.then === 'function') {
-                    result.catch((err) => this.#handleError(err, phase, true));
+                    Promise.resolve(result).catch((err) => {
+                        // 'error' nunca se auto-despacha: evita recursión infinita.
+                        if (phase === 'error') {
+                            console.error(`[MainLoopX] async listener error in "error":`, err);
+                            return;
+                        }
+                        this.#handleError(err, phase, true);
+                    });
                 }
             } catch (err) {
                 // 'error' nunca se auto-despacha: evita recursión infinita.
