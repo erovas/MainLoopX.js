@@ -108,6 +108,16 @@ export class MainLoopX {
         };
     }
 
+    static #validateScheduler(s) {
+        if (!s || typeof s.schedule !== 'function' || typeof s.cancel !== 'function') 
+            throw new TypeError('scheduler must be an object with schedule(callback) and cancel() methods');
+    }
+
+    static #validateClock(c) {
+        if (!c || typeof c.now !== 'function') 
+            throw new TypeError('clock must be an object with a now() method');
+    }
+
     //#endregion
 
     // ------------------------------------------------------------------------- //
@@ -148,16 +158,25 @@ export class MainLoopX {
         panic: false,
     };
 
+    /**
+     * @type {{ now: () => number }}
+     */
+    #clock;
+
     //#endregion
 
     // ------------------------------------------------------------------------- //
 
-    constructor({ scheduler, config } = {}) {
+    constructor({ scheduler, config, clock } = {}) {
         this.#scheduler = scheduler ?? MainLoopX.#defaultScheduler();
+        MainLoopX.#validateScheduler(this.#scheduler);
+
+        this.#clock = clock ?? { now: () => performance.now() };
+        MainLoopX.#validateClock(this.#clock);
+
         if (config) for (const [k, v] of Object.entries(config)) 
             this.setConfig(k, v);
     }
-
     
     // ------------------------------------------------------------------------- //
 
@@ -274,7 +293,7 @@ export class MainLoopX {
         if (this.#lifecycle === Lifecycle.PAUSED) 
             return this.resume();
 
-        const now = performance.now();
+        const now = this.#clock.now();
         this.#resetTiming(now);
         this.#firstFrameEmitted = false;
         this.#wasPanicking = false;
@@ -293,7 +312,7 @@ export class MainLoopX {
             return this;
 
         this.#scheduler.cancel();
-        this.#pausedAt = performance.now();
+        this.#pausedAt = this.#clock.now();
         this.#lifecycle = Lifecycle.PAUSED;
         this.#dispatch('pause', { timestamp: this.#pausedAt, state: this.#state });
         return this;
@@ -304,7 +323,7 @@ export class MainLoopX {
             return this;
 
         this.#autoPaused = false;
-        const now = performance.now();
+        const now = this.#clock.now();
         const paused = now - this.#pausedAt;
         // Compensa el tiempo pausado: no debe acumularse como frameDelta.
         this.#state.lastFrameTimeMs          += paused;
@@ -368,7 +387,7 @@ export class MainLoopX {
 
     resetTiming() {
         this.#assertAlive('resetTiming');
-        this.#resetTiming(performance.now());
+        this.#resetTiming(this.#clock.now());
         return this;
     }
 
@@ -376,7 +395,7 @@ export class MainLoopX {
         this.#assertAlive('resetFPS');
         this.#state.fps = 0;
         this.#state.framesSinceLastFpsUpdate = 0;
-        this.#state.lastFpsUpdate = performance.now();
+        this.#state.lastFpsUpdate = this.#clock.now();
         return this;
     }
 
@@ -560,7 +579,7 @@ export class MainLoopX {
         const s = this.#state;
         const cfg = this.#config;
         const measureBudget = cfg.frameBudget > 0;
-        const frameStart = measureBudget ? performance.now() : 0;
+        const frameStart = measureBudget ? this.#clock.now() : 0;
 
         s.elapsedTime = timestamp - s.lastTimestampCompensated;
 
@@ -637,7 +656,7 @@ export class MainLoopX {
         }
 
         if (measureBudget) {
-            const elapsed = performance.now() - frameStart;
+            const elapsed = this.#clock.now() - frameStart;
             if (elapsed > cfg.frameBudget)
                 this.#dispatch('slowframe', { elapsed, budget: cfg.frameBudget, state: s });
         }

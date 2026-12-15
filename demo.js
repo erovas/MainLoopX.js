@@ -110,7 +110,9 @@ function fps({ fps }){
 }
 
 function panic(){
-    var discardedTime = Math.round(MainLoopX.resetFrameDelta());
+    var frameDelta = MLX.state.frameDelta;
+    MLX.resetFrameDelta();
+    var discardedTime = Math.round(frameDelta);
     console.warn('Main loop panicked, probably because the browser tab was put in the background. Discarding ' + discardedTime + 'ms');
 }
 
