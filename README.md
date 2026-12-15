@@ -239,7 +239,7 @@ not stop the loop.
 
 ## State
 
-`loop.state` returns a **frozen shallow copy** of internal state. The same applies to the `state` field in every event payload: handlers receive a frozen snapshot at the moment of dispatch. Attempting to mutate it (`state.frameDelta = 0`) throws TypeError in strict mode (ES modules) or fails silently in sloppy mode. **The internal state is never affected by handler mutations**.
+`loop.state` returns a **frozen shallow copy** of internal state. Treat as read-only.
 
 ```javascript
 {
@@ -255,7 +255,45 @@ not stop the loop.
 }
 ```
 
-Use `resetFrameDelta()` if you need to zero out pending simulation time (e.g., after a level transition or a `timeScale` change).
+The internal state is never exposed mutable. Every event payload carries a
+frozen snapshot of `state` at dispatch time, and the real state lives
+exclusively inside `MainLoopX`. To reset parts of it, use the dedicated
+methods below — never attempt to mutate `state`.
+
+### Resetting state
+
+Three methods reset different parts of the internal state. None of them
+changes the lifecycle: a `running` loop keeps running, a `paused` loop keeps
+being paused. None of them emits an event.
+
+| Method | Resets | When to use |
+|---|---|---|
+| `resetFrameDelta()` | `frameDelta = 0` only | Discard pending simulation time without touching timestamps. Typical cases: teleport / "snap" after a discontinuous state change, or right after `setConfig('simulationTimeStep', ...)` when you need exact interpolation on the next frame. |
+| `resetTiming()` | `elapsedTime`, `frameDelta`, all three timestamps (`lastFrameTimeMs`, `lastTimestampCompensated`, `lastFpsUpdate`), `numUpdateSteps`, `panic` | The clock jumped: the tab was hidden without `pauseOnHidden`, the device woke from sleep, a level was loaded, or the loop was driven by a different `Scheduler`. Prevents a large `frameDelta` spike and an immediate `panic` on the next frame. `fps` is left untouched. |
+| `resetFPS()` | `fps = 0`, `framesSinceLastFpsUpdate = 0`, `lastFpsUpdate = now` | Wipe the FPS readout (e.g., after a session reset in a HUD). Purely cosmetic: the EMA restarts from zero on the next sample. |
+
+```javascript
+// Snap after a teleport — discard pending time only:
+player.teleport(0, 0);
+loop.resetFrameDelta();
+
+// Tab was hidden without pauseOnHidden, clock jumped:
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && loop.isRunning) {
+    loop.resetTiming();
+  }
+});
+
+// Session reset — fresh FPS readout:
+session.reset();
+loop.resetFPS();
+```
+
+> **Note**: `resetTiming()` captures `performance.now()` as the new reference.
+> If you call it *inside* a handler while the loop is running, the current
+> frame's timestamps and the `timestamp` argument received by the same frame
+> will disagree by a few milliseconds. For exact control, call it between
+> frames (e.g., from `setTimeout(0)`) or after `pause()`.
 
 ---
 
@@ -298,7 +336,9 @@ new MainLoopX({ scheduler?, config? })
 | `resume()` | `this` | Resume, compensating paused time. |
 | `stop()` | `this` | Stop and reset to `idle`. |
 | `destroy()` | `this` | Permanent teardown. Idempotent. |
-| `resetFrameDelta()` | `this` | Zero out pending simulation time. |
+| `resetFrameDelta()` | `this` | Zero out pending simulation time. See [Resetting state](#resetting-state). |
+| `resetTiming()` | `this` | Reset all timing state (elapsed time, delta, timestamps, panic). Lifecycle unchanged. |
+| `resetFPS()` | `this` | Zero the FPS EMA and its sample counters. |
 | `resetUser()` | `this` | Dispatch the `'reset'` phase. |
 
 ### Getters

@@ -166,6 +166,8 @@ export class MainLoopX {
     get config() { return Object.freeze({ ...this.#config }); }
 
     setConfig(key, value) {
+        this.#assertAlive('setConfig');
+
         if (!(key in DEFAULT_CONFIG)) 
             throw new Error(`Unknown config key: "${key}"`);
 
@@ -190,6 +192,8 @@ export class MainLoopX {
     }
 
     setErrorPolicy(policy, { threshold = 10 } = {}) {
+        this.#assertAlive('setErrorPolicy');
+
         if (!Object.values(ErrorPolicy).includes(policy))
             throw new TypeError(`Unknown error policy: "${policy}"`);
         
@@ -214,6 +218,8 @@ export class MainLoopX {
      * @returns 
      */
     on(phase, handler) {
+        this.#assertAlive('on');
+
         if (!PHASES[phase]) 
             throw new TypeError(`Unknown phase: "${phase}"`);
 
@@ -260,8 +266,7 @@ export class MainLoopX {
     }
 
     start() {
-        if (this.#destroyed) 
-            throw new Error('MainLoopX instance has been destroyed');
+        this.#assertAlive('start');
 
         if (this.#lifecycle === Lifecycle.RUNNING) 
             return this;
@@ -351,12 +356,28 @@ export class MainLoopX {
     //#region Utils
 
     resetFrameDelta() { 
+        this.#assertAlive('resetFrameDelta');
         this.#state.frameDelta = 0; 
         return this; 
     }
     resetUser() { 
+        this.#assertAlive('resetUser');
         this.#dispatch('reset', { state: this.#state }); 
         return this; 
+    }
+
+    resetTiming() {
+        this.#assertAlive('resetTiming');
+        this.#resetTiming(performance.now());
+        return this;
+    }
+
+    resetFPS() {
+        this.#assertAlive('resetFPS');
+        this.#state.fps = 0;
+        this.#state.framesSinceLastFpsUpdate = 0;
+        this.#state.lastFpsUpdate = performance.now();
+        return this;
     }
 
     //#endregion
@@ -439,7 +460,7 @@ export class MainLoopX {
         }
 
         payload = { ...payload };
-        
+
         if (payload.state)
             payload.state = Object.freeze({ ...payload.state });
 
@@ -620,6 +641,14 @@ export class MainLoopX {
             if (elapsed > cfg.frameBudget)
                 this.#dispatch('slowframe', { elapsed, budget: cfg.frameBudget, state: s });
         }
+    }
+
+    #assertAlive(method = '') {
+        if (!this.#destroyed) 
+            return;
+
+        const detail = method ? ` (${method})` : '';
+        throw new Error(`MainLoopX instance has been destroyed${detail}`);
     }
 
     //#endregion
