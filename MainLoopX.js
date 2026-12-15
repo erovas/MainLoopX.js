@@ -533,7 +533,9 @@ export class MainLoopX {
 
         s.frameDelta += timestamp - s.lastFrameTimeMs;
         s.lastFrameTimeMs = timestamp;
-        s.lastTimestampCompensated = timestamp - (s.elapsedTime % cfg.frameDelay);
+        s.lastTimestampCompensated = cfg.frameDelay > 0
+            ? timestamp - (s.elapsedTime % cfg.frameDelay)
+            : timestamp;
 
         if (!this.#dispatch('begin', { timestamp, state: s })) 
             return;
