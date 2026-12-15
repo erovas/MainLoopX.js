@@ -557,16 +557,21 @@ export class MainLoopX {
         while (s.frameDelta >= cfg.simulationTimeStep) {
             if (!this.#dispatch('update', { timeStep: cfg.timeStep, state: s })) 
                 return;
-        
+
             s.frameDelta -= cfg.simulationTimeStep;
-            if (++s.numUpdateSteps >= cfg.maxUpdateSteps) {
-                s.panic = true;
-                this.#wasPanicking = true;
-                this.#dispatch('panic', {
-                    frameDelta: s.frameDelta,
-                    numUpdateSteps: s.numUpdateSteps,
-                    state: s,
-                });
+            s.numUpdateSteps++;
+
+            if (s.numUpdateSteps >= cfg.maxUpdateSteps) {
+                if (s.frameDelta >= cfg.simulationTimeStep) {
+                    s.panic = true;
+                    this.#wasPanicking = true;
+                    this.#dispatch('panic', {
+                        frameDelta: s.frameDelta,  // valor crudo, antes del descarte
+                        numUpdateSteps: s.numUpdateSteps,
+                        state: s,
+                    });
+                    s.frameDelta %= cfg.simulationTimeStep;
+                }
                 break;
             }
         }

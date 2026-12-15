@@ -141,8 +141,10 @@ Returning `false` or throwing **aborts the rest of the frame**.
 | `raw` | Every rAF, before FPS cap | `{ timestamp, state }` |
 | `begin` | Frame that will simulate | `{ timestamp, state }` |
 | `update` | Each simulation step | `{ timeStep, state }` |
-| `draw` | After simulation, with interpolation | `{ alpha, state }` |
+| `draw` | After simulation, with interpolation | `{ alpha, state }` — `alpha ∈ [0, 1)` |
 | `end` | End of frame | `{ timestamp, state }` |
+
+> **`alpha` interpolation**: `alpha = frameDelta / simulationTimeStep`, always in `[0, 1)`. It represents the fraction of the next simulation step that has already elapsed, so a renderer can interpolate between the previous and current simulation states. `alpha` is guaranteed to be `< 1` even on `panic` frames — excess pending work is discarded after the panic event is dispatched (only the fractional remainder is kept) to break the spiral of death and keep interpolation valid.
 
 ### Lifecycle phases — `canAbort: false`
 
@@ -162,7 +164,7 @@ Returning `false` or throwing **aborts the rest of the frame**.
 | `tick` | Every rAF (before FPS cap) | `{ timestamp, state }` |
 | `firstframe` | First `end` after `start()` | `{ timestamp, state }` |
 | `fps` | FPS EMA updated | `{ fps, state }` |
-| `panic` | `maxUpdateSteps` reached this frame | `{ frameDelta, numUpdateSteps, state }` |
+| `panic` | `maxUpdateSteps` reached **with simulation work still pending** | `{ frameDelta, numUpdateSteps, state }` |
 | `catchup` | First non-panicking frame after a panicking one | `{ timestamp, state }` |
 | `slowframe` | `performance.now()` delta > `frameBudget` | `{ elapsed, budget, state }` |
 
