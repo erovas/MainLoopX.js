@@ -181,6 +181,13 @@ Returning `false` or throwing **aborts the rest of the frame**.
 |-------|------|---------|
 | `error` | Any handler threw (sync or async) | `{ error, phase, consecutive, async, stopped, state }` |
 
+- `consecutive`: number of consecutive errors **in `phase`** (not global).
+- `stopped`: `true` if `stop()` **will be called** as a result of this error
+  (dispatched before `stop()` runs, so `loop.lifecycle` still reflects the
+  pre-stop state during the `'error'` event).
+- `async`: `true` for rejected promises; the current frame has already
+  finished, so `stopped` is informational rather than an abort signal.
+
 ### Return value semantics
 
 | Handler returns | Effect |
@@ -209,7 +216,12 @@ loop.setErrorPolicy(MainLoopX.ErrorPolicy.CONTINUE, { threshold: 20 });      // 
 | `CONTINUE` | Notify via `'error'` phase, keep running. |
 | `STOP` | Notify via `'error'`, then `stop()`. |
 
-**Threshold**: after `N` **consecutive** errors in the same phase, `stop()` is called regardless of policy. The counter resets when the offending phase later completes without error (or when its last handler is removed).
+**Threshold**: after `N` **consecutive errors in the same phase**, `stop()` is
+called regardless of policy. Counters are **per-phase** and independent: a
+flaky `'fps'` handler does not accumulate against an `'update'` handler's
+threshold. The counter for a phase resets when that phase later completes
+without error, or when its last handler is removed. Use `loop.errorState.byPhase`
+to inspect all counters at once.
 
 **Loop guard**: the `'error'` phase is **never recursively dispatched**, whether
 the offending handler throws synchronously or returns a rejected promise. In
@@ -217,7 +229,9 @@ both cases the error goes to `console.error` and is swallowed — it does not
 increment the consecutive-error counter, does not re-emit `'error'`, and does
 not stop the loop.
 
-`loop.errorState` returns `{ consecutive, lastFailedPhase, policy, threshold }`.
+`loop.errorState` returns `{ consecutive, lastFailedPhase, byPhase, policy, threshold }`:
+- `consecutive`: count for `lastFailedPhase` (or `0` if none).
+- `byPhase`: `{ [phase]: count }` — full per-phase map.
 
 ---
 

@@ -123,7 +123,8 @@ export class MainLoopX {
 
     #errorPolicy      = ErrorPolicy.CONTINUE;
     #errorThreshold   = 10;
-    #consecutiveErrors = 0;
+    /** @type {Map<string, number>} */
+    #errorCountsByPhase = new Map();
     /** @type {string} */
     #lastFailedPhase  = null;
 
@@ -192,6 +193,9 @@ export class MainLoopX {
         if (!Object.values(ErrorPolicy).includes(policy))
             throw new TypeError(`Unknown error policy: "${policy}"`);
         
+        if (!Number.isInteger(threshold) || threshold < 0)
+            throw new TypeError(`threshold must be a non-negative integer (0 = disabled), got: ${threshold}`);
+
         this.#errorPolicy    = policy;
         this.#errorThreshold = threshold;
         return this;
@@ -248,7 +252,7 @@ export class MainLoopX {
     get state()     { return { ...this.#state }; }
     get errorState() {
         return Object.freeze({
-            consecutive:     this.#consecutiveErrors,
+            consecutive:     this.#lastFailedPhase ? (this.#errorCountsByPhase.get(this.#lastFailedPhase) ?? 0) : 0,
             lastFailedPhase: this.#lastFailedPhase,
             policy:          this.#errorPolicy,
             threshold:       this.#errorThreshold,
@@ -270,7 +274,7 @@ export class MainLoopX {
         this.#firstFrameEmitted = false;
         this.#wasPanicking = false;
         this.#autoPaused = false;
-        this.#consecutiveErrors = 0;
+        this.#errorCountsByPhase.clear();
         this.#lastFailedPhase = null;
         this.#lifecycle = Lifecycle.RUNNING;
         this.#bindVisibility();
@@ -423,12 +427,13 @@ export class MainLoopX {
      */
     #dispatch(phase, payload = {}) {
         const handlers = this.#listeners.get(phase);
+
         if (!handlers || handlers.size === 0) {
-            // Si la fase que falló por última vez ya no tiene handlers,
-            // no hay nada que pueda "volver a tener éxito": limpiamos.
-            if (phase !== 'error' && phase === this.#lastFailedPhase) {
-                this.#consecutiveErrors = 0;
-                this.#lastFailedPhase = null;
+            // Fase que falló ya no tiene handlers: no hay forma de que "vuelva
+            // a tener éxito", así que limpiamos su contador.
+            if (phase !== 'error' && this.#errorCountsByPhase.has(phase)) {
+                this.#errorCountsByPhase.delete(phase);
+                if (this.#lastFailedPhase === phase) this.#lastFailedPhase = null;
             }
             return true;
         }
@@ -471,9 +476,10 @@ export class MainLoopX {
 
         // Reset per-phase: si la fase que falló por última vez se ejecutó
         // completa y sin errores, la racha se rompe.
-        if (!errorInDispatch && phase !== 'error' && phase === this.#lastFailedPhase) {
-            this.#consecutiveErrors = 0;
-            this.#lastFailedPhase = null;
+        if (!errorInDispatch && phase !== 'error' && this.#errorCountsByPhase.has(phase)) {
+            this.#errorCountsByPhase.delete(phase);
+            if (this.#lastFailedPhase === phase) 
+                this.#lastFailedPhase = null;
         }
 
         return !aborted;
@@ -487,25 +493,26 @@ export class MainLoopX {
      * @returns 
      */
     #handleError(error, phase, isAsync) {
-        this.#consecutiveErrors++;
+        const count = (this.#errorCountsByPhase.get(phase) ?? 0) + 1;
+        this.#errorCountsByPhase.set(phase, count);
         this.#lastFailedPhase = phase;
 
-        const reached    = this.#errorThreshold > 0 && this.#consecutiveErrors >= this.#errorThreshold;
+        const reached    = this.#errorThreshold > 0 && count >= this.#errorThreshold;
         const shouldStop = this.#errorPolicy === ErrorPolicy.STOP || reached;
 
         this.#dispatch('error', {
             error,
             phase,
-            consecutive: this.#consecutiveErrors,
+            consecutive: count,
             async: isAsync,
-            stopped: shouldStop && !isAsync,
+            stopped: shouldStop,
             state: this.#state,
         });
 
         if (shouldStop) {
-            console.error(`[MainLoopX] Stopping after ${this.#consecutiveErrors} consecutive error(s) in "${phase}":`, error);
+            console.error(`[MainLoopX] Stopping after ${count} consecutive error(s) in "${phase}":`, error);
             this.stop();
-            return isAsync;
+            return false;   // sync: abortar frame; async: valor descartado
         }
 
         return true;
