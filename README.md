@@ -1,147 +1,431 @@
 # MainLoopX.js
-Provides a well-constructed main loop useful for JavaScript games and other animated or time-dependent applications.
 
-The main loop is a core part of any application in which state changes over time. In games, it is typically responsible for computing physics and AI as well as drawing the result on the screen.
+A well-constructed main loop for JavaScript games and other animated or time-dependent applications.
 
-This script is based on [MainLoop.js](https://github.com/IceCreamYou/MainLoop.js), , with any improves.
+**Version 2.0.0**
 
-you can find tool for this library in https://github.com/erovas/MainLoopX_tools
+This is based on [MainLoop.js](https://github.com/IceCreamYou/MainLoop.js) with substantial improvements — most notably a **class-based, instanceable design**, a **unified event system**, and **real lifecycle semantics** (`pause` ≠ `stop`).
 
-## API - General
+You can find tools for this library at [MainLoopX_tools](https://github.com/erovas/MainLoopX_tools).
 
-| Property/Method       | Description                                                                                                      |
-|-----------------------|------------------------------------------------------------------------------------------------------------------|
-| `raw`                 | SET - Sets the function that always runs in the the main loop.                                                   |
-| `begin`               | SET - Sets the function that runs at the beginning of the main loop.                                             |
-| `update`              | SET - Sets the function that runs updates (e.g. AI and physics).                                                 |
-| `draw`                | SET - Sets the function that draws things on the screen.                                                         |
-| `end`                 | SET - Sets the function that runs at the end of the main loop.                                                   |
-| `reset`               | SET - Sets the function that you can execute with resetUser() method.                                            |
-| `isRunning`           | GET - Returns true whether the main loop is currently running.                                                   |
-| `resetDefaultValues()`| Reset timers to defaults.                                                                                        |
-| `resetFrameDelta()`   | Reset the amount of time that has not yet been simulated to zero.                                                |
-| `resetUser()`         | Method that executes the reset function defined above                                                            |
-| `start()`             | Starts the main loop.                                                                                            |
-| `stop()`              | Stops the main loop.                                                                                             |
-| `dev`                 | GET - Returns an object (see below).                                                                             |
-| `advanced`            | GET - Returns an object (see below).                                                                             |
+---
 
+## What's new in v2
 
-## API - advanced
+- **Class-based, not singleton** — `new MainLoopX()` per instance; no global pollution.
+- **Unified event system** — hooks and notifications are the same mechanism (`on(phase, handler)`); no more `.dev` / `.advanced` namespaces.
+- **Explicit lifecycle** — `idle → running ⇄ paused → idle`, with proper `pause()`/`resume()`/`stop()`.
+- **Real pause/resume** — `pause()` preserves state; `resume()` compensates for paused time (no `frameDelta` spike).
+- **Error isolation** — every handler runs inside a `try/catch`; failures are routed through a configurable policy.
+- **Injectable Scheduler** — testable without `requestAnimationFrame`; works in Workers.
+- **Validated config** — `setConfig()` throws on invalid values; no silent failures.
+- **20 observable phases** — `fps`, `panic`, `catchup`, `slowframe`, `visibility`, `configchange`, `error`, etc.
 
-| Property/Method       | Description                                                                                                       |
-|--------------------------|----------------------------------------------------------------------------------------------------------------|
-| `timeStep`               | SET/GET - The amount of time (in milliseconds) to simulate each time update(timeStep). Default value = 1000/60 |
-| `simulationTimeStep`     | SET/GET - The amount of time (in milliseconds) to fire update() function. Default value = 1000/60              |
-| `frameDelay`             | SET/GET - The amount of time (in milliseconds) to delay next frame. Default value = 1000/60                    |
-| `fpsUpdateInterval`      | SET/GET - The minimum duration between updates to the frames-per-second estimate. Default value = 1000         |
-| `fpsAlpha`               | SET/GET - A factor that affects how heavily to weight more recent seconds' performance when calculating the average frames per second. Default value =  0.9 |
-| `maxUpdateSteps`         | GET/SET - The maximum number of times update() is called in a given frame. Default value = 240                 |
-| `FPS`                    | GET - Returns the exponential moving average of the frames per second as float number.                         |
+---
 
+## Installation
 
-## API - dev
-
-| Property/Method       | Description                                                                                                |
-|--------------------------|---------------------------------------------------------------------------------------------------------|
-| `speed`               | SET/GET - The speed in steps/second to fire update(). Default = 60, Minimum = 0, Maximum = 600             |
-| `steps`               | SET/GET - The amount of steps to simulate each time update(). Default = 60, Minimum = 1, Maximum = 144     |
-| `maxFPS`              | SET/GET - Limit the frame rate. Default = 60, Minimum = 1, Maximum = the frame rate of your monitor        |
-| `FPS`                 | GET - Returns the exponential moving average of the frames per second as integer number.                   |
-
-## How to use it?
-
-Import the MainLoopX.js JavaScript library wherever you want into the document before using it.
-
-``` html
-<script src="MainLoopX.js"></script>
-<script>
-    MainLoopX.update = function(timeStep){
-      //Do logic
-    }
-  
-    MLX.start();
-</script>
-```
-
-or
-
-``` html
-<script defer src="MainLoopX.js"></script>
-<script defer src="otherScript.js"></script>
-```
-
-or
-
-``` html
-<script type="module" src="MainLoopX.js"></script>
-<script type="module" src="otherScript.js"></script>
-```
-
-or
-
-``` html
-<script type="module">
-    import "MainLoopX.js";
-     MainLoopX.update = function(timeStep){
-      //Do logic
-    }
-  
-    MLX.start();
-</script>
-```
-
-`MainLoopX` works by running functions you define every time the browser is
-ready to update the screen (up to about 60 times per second on most monitors).
-There are four such functions, all of which are optional. You can set them
-using the following methods:
-
- - `MainLoopX.begin`: the `begin` function runs at the beginning of each
-   frame and is typically used to process input.
- - `MainLoopX.update`: the `update` function runs zero or more times per
-   frame depending on the frame rate. It is used to compute anything affected
-   by time - typically physics and AI movements.
- - `MainLoopX.draw`: the `draw` function should update the screen, usually
-   by changing the DOM or painting a canvas.
- - `MainLoopX.end`: the `end` function runs at the end of each frame and is
-   typically used for cleanup tasks such as adjusting the visual quality based
-   on the frame rate.
-
-The `update` function receives a `timestep` parameter which holds the amount of
-time in milliseconds that should be simulated. This should be used to calculate
-movement. For example, if an object `obj` has an x-axis velocity of 100 units
-per second (0.1 units per millisecond), the `update` function might look like
-this:
+`MainLoopX.js` is an ES module that exports a single class:
 
 ```javascript
-function update(timestep) {
-    obj.x += 0.1 * timestep;
+import { MainLoopX } from './MainLoopX.js';
+```
+
+Via `<script>` (requires `type="module"`):
+
+```html
+<script type="module">
+  import { MainLoopX } from './MainLoopX.js';
+
+  const loop = new MainLoopX();
+  loop.on('update', ({ timeStep }) => { /* ... */ });
+  loop.start();
+</script>
+```
+
+> ⚠️ The v1 global `window.MainLoopX` no longer exists. Use `import` or a bundler.
+
+---
+
+## Quick start
+
+```javascript
+import { MainLoopX } from './MainLoopX.js';
+
+let x = 0;
+const velocity = 100; // px per second
+
+const loop = new MainLoopX()
+  .on('update', ({ timeStep }) => { x += velocity * (timeStep / 1000); })
+  .on('draw',   ({ alpha })    => { ctx.fillRect(x, 10, 10, 10); })
+  .on('fps',    ({ fps })      => { hud.textContent = fps.toFixed(1); })
+  .on('panic',  ()             => { quality.reduce(); })
+  .start();
+```
+
+---
+
+## Lifecycle
+
+```
+           start()                  pause()
+   idle ──────────► running ◄────────────► paused
+    ▲                  │                       │
+    │  stop()          │                       │  resume()
+    └──────────────────┘                       │
+               ◄───────────────────────────────┘
+```
+
+| Method | Effect |
+|--------|--------|
+| `start()` | Starts from `idle`, or resumes from `paused`. **No-op if already running.** |
+| `pause()` | Cancels rAF; **preserves state**. Resumable. |
+| `resume()` | Resumes from `paused`, **compensating for paused time** so `frameDelta` doesn't accumulate. |
+| `stop()` | Cancels rAF and **resets all timing**. Returns to `idle`. |
+| `destroy()` | Permanent teardown; unbinds DOM listeners and clears all handlers. |
+
+`loop.lifecycle` returns the current state (`'idle' | 'running' | 'paused'`). Convenience getters: `isRunning`, `isPaused`, `isIdle`.
+
+---
+
+## Configuration
+
+Set at construction or via `setConfig(key, value)`. All values are validated; invalid values throw `TypeError`.
+
+```javascript
+const loop = new MainLoopX({
+  config: {
+    simulationTimeStep: 1000 / 120,  // ms per simulation step
+    timeStep:           1000 / 120,  // dt passed to update()
+    frameDelay:         1000 / 60,   // ms between rendered frames (FPS cap)
+    fpsUpdateInterval:  1000,        // ms between FPS samples
+    fpsAlpha:           0.9,         // EMA weight (0..1)
+    maxUpdateSteps:     240,         // anti "spiral of death" cap
+    frameBudget:        16,          // ms; emits 'slowframe' if exceeded
+    pauseOnHidden:      true,        // auto-pause on tab visibility
+  },
+});
+```
+
+| Key | Default | Valid | Description |
+|-----|---------|-------|-------------|
+| `simulationTimeStep` | `1000/60` | `> 0` | Fixed simulation step (ms). |
+| `timeStep` | `1000/60` | `> 0` | dt delivered to `update` handlers. |
+| `frameDelay` | `1000/60` | `>= 0` | Min ms between rendered frames. `0` = uncapped. |
+| `fpsUpdateInterval` | `1000` | `> 0` | ms between FPS EMA samples. |
+| `fpsAlpha` | `0.9` | `0..1` | EMA smoothing weight. |
+| `maxUpdateSteps` | `240` | int `>= 1` | Max `update` calls per frame before `panic`. |
+| `frameBudget` | `0` | `>= 0` | Wall-clock budget (ms); `0` disables `slowframe`. |
+| `pauseOnHidden` | `false` | boolean | Auto-pause/resume on `visibilitychange`. |
+
+**Convenience**: `setMaxFPS(fps)` is shorthand for `setConfig('frameDelay', 1000 / fps)`.
+
+Every successful `setConfig` call emits `configchange` with `{ key, value, oldValue, config }`. Reassigning the same value is a no-op (no event).
+
+---
+
+## Phases (events)
+
+`loop.on(phase, handler)` registers a handler. `loop.off(phase, handler)` removes it. **Multiple handlers per phase are allowed** (executed in insertion order — handler `A` that returns `false` aborts, and any subsequent handlers in that phase do not run).
+
+```javascript
+loop.on('fps', ({ fps }) => console.log(fps));
+```
+
+### Frame phases — `canAbort: true`
+
+Returning `false` or throwing **aborts the rest of the frame**.
+
+| Phase | When | Payload |
+|-------|------|---------|
+| `raw` | Every rAF, before FPS cap | `{ timestamp, state }` |
+| `begin` | Frame that will simulate | `{ timestamp, state }` |
+| `update` | Each simulation step | `{ timeStep, state }` |
+| `draw` | After simulation, with interpolation | `{ alpha, state }` |
+| `end` | End of frame | `{ timestamp, state }` |
+
+### Lifecycle phases — `canAbort: false`
+
+| Phase | When | Payload |
+|-------|------|---------|
+| `start` | Loop entered `running` | `{ timestamp, state }` |
+| `pause` | Loop entered `paused` | `{ timestamp, state }` |
+| `resume` | Loop entered `running` from `paused` | `{ timestamp, pausedDuration, state }` |
+| `stop` | Loop returned to `idle` | `{ state }` |
+| `destroy` | Instance torn down | `{ state }` |
+| `reset` | Dispatched by `resetUser()` | `{ state }` |
+
+### Frame notifications — `canAbort: false`
+
+| Phase | When | Payload |
+|-------|------|---------|
+| `tick` | Every rAF (before FPS cap) | `{ timestamp, state }` |
+| `firstframe` | First `end` after `start()` | `{ timestamp, state }` |
+| `fps` | FPS EMA updated | `{ fps, state }` |
+| `panic` | `maxUpdateSteps` reached this frame | `{ frameDelta, numUpdateSteps, state }` |
+| `catchup` | First non-panicking frame after a panicking one | `{ timestamp, state }` |
+| `slowframe` | `performance.now()` delta > `frameBudget` | `{ elapsed, budget, state }` |
+
+### Environment — `canAbort: false`
+
+| Phase | When | Payload |
+|-------|------|---------|
+| `visibility` | `document.visibilitychange` | `{ hidden, state }` |
+| `configchange` | `setConfig` changed a value | `{ key, value, oldValue, config }` |
+
+### Error — `canAbort: false`
+
+| Phase | When | Payload |
+|-------|------|---------|
+| `error` | Any handler threw (sync or async) | `{ error, phase, consecutive, async, stopped, state }` |
+
+### Return value semantics
+
+| Handler returns | Effect |
+|-----------------|--------|
+| `undefined` (default) | Continue normally. |
+| `false` on `canAbort: true` phase | Abort the current frame. |
+| `false` on `canAbort: false` phase | **Ignored.** |
+| `true` / other truthy values | Continue normally. |
+| `Promise` | Rejection is routed through error policy; **cannot abort the current frame** (already finished). |
+| `throw` | Applies error policy (see below). |
+
+---
+
+## Error handling
+
+Every handler runs inside a `try/catch`. Failures go through `setErrorPolicy`:
+
+```javascript
+loop.setErrorPolicy(MainLoopX.ErrorPolicy.CONTINUE);                         // default
+loop.setErrorPolicy(MainLoopX.ErrorPolicy.STOP);                             // stop on first error
+loop.setErrorPolicy(MainLoopX.ErrorPolicy.CONTINUE, { threshold: 20 });      // auto-stop after 20 consecutive
+```
+
+| Policy | Behavior |
+|--------|----------|
+| `CONTINUE` | Notify via `'error'` phase, keep running. |
+| `STOP` | Notify via `'error'`, then `stop()`. |
+
+**Threshold**: after `N` **consecutive** errors in the same phase, `stop()` is called regardless of policy. The counter resets when the offending phase later completes without error (or when its last handler is removed).
+
+**Loop guard**: the `'error'` phase is **never recursively dispatched**. If an `'error'` handler itself throws, it goes to `console.error` and is swallowed.
+
+`loop.errorState` returns `{ consecutive, lastFailedPhase, policy, threshold }`.
+
+---
+
+## State
+
+`loop.state` returns a **shallow copy** of internal state. Treat as read-only.
+
+```javascript
+{
+  elapsedTime,               // ms since last compensated timestamp
+  frameDelta,                // ms pending simulation
+  lastFrameTimeMs,
+  lastTimestampCompensated,
+  lastFpsUpdate,
+  framesSinceLastFpsUpdate,
+  numUpdateSteps,            // updates run in current frame
+  fps,                       // EMA frames per second (float)
+  panic,                     // true if last frame hit maxUpdateSteps
 }
 ```
 
-This structure will ensure that your application behaves regardless of the
-frame rate.
+Use `resetFrameDelta()` if you need to zero out pending simulation time (e.g., after a level transition or a `timeScale` change).
 
-To start the application, simply call `MainLoopX.start()`. For example, to start
-the application for the first time, you might write:
+---
+
+## Scheduler
+
+The loop uses `globalThis.requestAnimationFrame` by default. Inject a custom scheduler for tests, Workers, or non-browser environments:
 
 ```javascript
-MainLoopX.update = update
-MLX.draw = draw
-MLX.start();
+const loop = new MainLoopX({
+  scheduler: {
+    schedule: (cb) => { /* call cb(timestamp) manually */ },
+    cancel:   () => { /* cancel pending callback */ },
+  },
+});
 ```
 
-You can call `MainLoopX.stop()`/`MLX.stop()` to stop the application.
+The scheduler must implement two methods: `schedule(callback)` and `cancel()`.
 
-## Example
+---
 
-https://erovas.github.io/MainLoopX.js/
+## API reference
+
+### Constructor
+
+```javascript
+new MainLoopX({ scheduler?, config? })
+```
+
+### Methods
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `on(phase, handler)` | `this` | Register a handler for a phase. |
+| `off(phase, handler)` | `this` | Unregister a handler. |
+| `setConfig(key, value)` | `this` | Set a validated config value. Emits `configchange`. |
+| `setMaxFPS(fps)` | `this` | Shorthand for `setConfig('frameDelay', 1000 / fps)`. |
+| `setErrorPolicy(policy, { threshold })` | `this` | Configure error handling. |
+| `start()` | `this` | Start or resume. |
+| `pause()` | `this` | Pause, preserving state. |
+| `resume()` | `this` | Resume, compensating paused time. |
+| `stop()` | `this` | Stop and reset to `idle`. |
+| `destroy()` | `this` | Permanent teardown. Idempotent. |
+| `resetFrameDelta()` | `this` | Zero out pending simulation time. |
+| `resetUser()` | `this` | Dispatch the `'reset'` phase. |
+
+### Getters
+
+| Getter | Type | Description |
+|--------|------|-------------|
+| `config` | `object` | Shallow copy of current config. |
+| `lifecycle` | `'idle' \| 'running' \| 'paused'` | Current state. |
+| `isRunning` | `boolean` | `lifecycle === 'running'`. |
+| `isPaused` | `boolean` | `lifecycle === 'paused'`. |
+| `isIdle` | `boolean` | `lifecycle === 'idle'`. |
+| `FPS` | `number` | Current EMA frames per second. |
+| `state` | `object` | Shallow copy of internal state. |
+| `errorState` | `object` | `{ consecutive, lastFailedPhase, policy, threshold }`. |
+
+### Statics
+
+| Static | Value |
+|--------|-------|
+| `MainLoopX.VERSION` | `'2.0.0'` |
+| `MainLoopX.Lifecycle` | `{ IDLE, RUNNING, PAUSED }` |
+| `MainLoopX.ErrorPolicy` | `{ CONTINUE, STOP }` |
+
+---
+
+## Examples
+
+### Pause/resume with keyboard
+
+```javascript
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') {
+    if (loop.isRunning) loop.pause();
+    else if (loop.isPaused) loop.resume();
+  }
+});
+```
+
+### Adaptive quality
+
+```javascript
+const loop = new MainLoopX({
+  config: { frameBudget: 16, maxUpdateSteps: 120 },
+})
+  .on('update', ({ timeStep }) => physics.step(timeStep))
+  .on('draw',   ({ alpha })    => renderer.draw(alpha))
+  .on('panic',  ()             => quality.degrade())
+  .on('catchup',()             => quality.restore())
+  .on('slowframe', ({ elapsed, budget }) =>
+    console.warn(`slow frame: ${elapsed.toFixed(1)}ms > ${budget}ms`))
+  .setMaxFPS(60)
+  .start();
+```
+
+### Error telemetry
+
+```javascript
+loop
+  .on('error', ({ phase, error, consecutive, async, stopped }) => {
+    telemetry.report(error, { phase, consecutive, async, stopped });
+  })
+  .setErrorPolicy(MainLoopX.ErrorPolicy.CONTINUE, { threshold: 20 });
+```
+
+### Abort a frame
+
+`return false` from any `canAbort: true` phase aborts the rest of the frame:
+
+```javascript
+loop.on('update', ({ timeStep, state }) => {
+  if (state.numUpdateSteps > 100) return false;  // stop simulating this frame
+  physics.step(timeStep);
+});
+```
+
+### Changing speed at runtime
+
+```javascript
+// 2× speed
+loop.setConfig('simulationTimeStep', 1000 / 120);
+loop.setConfig('timeStep',           1000 / 120);
+
+// Back to normal
+loop.setConfig('simulationTimeStep', 1000 / 60);
+loop.setConfig('timeStep',           1000 / 60);
+```
+
+> ⚠️ Changing `simulationTimeStep` mid-frame leaves the accumulator unchanged, so the next frame's `alpha` may be slightly off. Call `loop.resetFrameDelta()` after the change if you need exact interpolation.
+
+### Testing without rAF
+
+```javascript
+let nextCallback = null;
+
+const loop = new MainLoopX({
+  scheduler: {
+    schedule: (cb) => { nextCallback = cb; return 1; },
+    cancel:   () => { nextCallback = null; },
+  },
+});
+
+loop.start();
+nextCallback(performance.now());   // drive one frame manually
+```
+
+---
+
+## Migration from v1.x
+
+v2.0 is **not backward compatible**. Migration guide:
+
+| v1.x | v2.0 |
+|------|------|
+| `window.MainLoopX` global | `import { MainLoopX } from './MainLoopX.js'` |
+| Singleton | `new MainLoopX()` per instance |
+| `MainLoopX.update = fn` | `loop.on('update', fn)` |
+| `MainLoopX.draw = fn` | `loop.on('draw', fn)` |
+| `MainLoopX.begin = fn` | `loop.on('begin', fn)` |
+| `MainLoopX.raw = fn` | `loop.on('raw', fn)` |
+| `MainLoopX.end = fn` | `loop.on('end', fn)` |
+| `MainLoopX.reset = fn` | `loop.on('reset', fn)` |
+| `MainLoopX.dev.maxFPS = 60` | `loop.setMaxFPS(60)` |
+| `MainLoopX.dev.speed = 120` | `loop.setConfig('timeStep', 1000 / 120)` |
+| `MainLoopX.dev.steps = 120` | `loop.setConfig('simulationTimeStep', 1000 / 120)` |
+| `MainLoopX.advanced.timeStep = v` | `loop.setConfig('timeStep', v)` |
+| `MainLoopX.advanced.simulationTimestep = v` | `loop.setConfig('simulationTimeStep', v)` |
+| `MainLoopX.advanced.maxUpdateSteps = v` | `loop.setConfig('maxUpdateSteps', v)` |
+| `MainLoopX.advanced.fpsAlpha = v` | `loop.setConfig('fpsAlpha', v)` |
+| `MainLoopX.advanced.fpsUpdateInterval = v` | `loop.setConfig('fpsUpdateInterval', v)` |
+| `MainLoopX.stop()` (actually pause) | `loop.pause()` (preserves) or `loop.stop()` (resets) |
+| `MainLoopX.start()` | `loop.start()` |
+| `MainLoopX.isRunning` | `loop.isRunning` |
+| Hook signature `update(dt)` | Payload `update({ timeStep, state })` |
+| Hook signature `draw(alpha)` | Payload `draw({ alpha, state })` |
+| Hook signature `raw(fps, panic, ts, delta, …)` | Payload `raw({ timestamp, state })` |
+| `resetDefaultValues()` | Not available; construct a new instance with defaults |
+| `resetUser()` | `loop.resetUser()` |
+
+### Behavior changes to be aware of
+
+- **`stop()` semantics changed**: v1.x `stop()` behaved like a pause (preserved state). In v2.0, `stop()` **resets** timing and returns to `idle`. Use `pause()` if you want to preserve state.
+- **Hooks are registered via `on()`**, not by assigning to properties. Multiple handlers per phase are now allowed; the old "assign to replace" model is gone. To replace a handler, call `off(phase, oldFn)` first.
+- **Invalid config throws** rather than being silently accepted. This reveals bugs that v1.x hid.
+- **`raw` payload is now an object** with `{ timestamp, state }`, not 8 positional arguments.
+
+---
 
 ## Notes
 
-This project is
-[MIT-licensed](https://github.com/erovas/MainLoopX.js/blob/main/LICENSE).
-
-Compatible with all modern browsers (IE9+) including mobile browsers, as well
-as node.js. There are no dependencies.
-
+- **License**: MIT
+- **Compatibility**: All modern browsers, plus Node.js and Web Workers via a custom `Scheduler`
+- **Dependencies**: None

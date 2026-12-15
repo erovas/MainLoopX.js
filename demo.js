@@ -1,3 +1,14 @@
+import { MainLoopX } from './MainLoopX.js';
+
+const MLX = new MainLoopX({
+    config: {
+        simulationTimeStep: 1000 / 120,
+        maxUpdateSteps: 120,
+        frameBudget: 14,          // 60fps budget ≈ 16.6ms
+        pauseOnHidden: true,
+    },
+})
+
 /**
  * Draw a filled-in circle on the canvas.
  *
@@ -37,7 +48,7 @@
  * @param {String} [color='black']
  *   The color of the planet.
  */
- function Planet(center, radius, orbitRadius, velocity, color) {
+function Planet(center, radius, orbitRadius, velocity, color) {
     this.center = center;
     this.x = center.x + orbitRadius;
     this.y = center.y;
@@ -48,7 +59,7 @@
     this.velocity = velocity || 0;
     this.theta = 0;
     this.color = color || 'black';
-}
+};
 
 /**
  * Updates the planet's position.
@@ -56,7 +67,7 @@
  * @param {Number} delta
  *   The amount of time since the last time the planet was updated, in seconds.
  */
- Planet.prototype.update = function(delta) {
+Planet.prototype.update = function(delta) {
     this.lastX = this.x;
     this.lastY = this.y;
     this.theta += this.velocity * delta;
@@ -70,7 +81,7 @@
  * @param {Number} interpolationPercentage
  *   How much to interpolate between frames.
  */
- Planet.prototype.draw = function(interpolationPercentage) {
+Planet.prototype.draw = function(interpolationPercentage) {
     // Interpolate with the last position to reduce stuttering. (smooth movement)
     var x = this.lastX + (this.x - this.lastX) * interpolationPercentage,
         y = this.lastY + (this.y - this.lastY) * interpolationPercentage;
@@ -79,53 +90,30 @@
     context.circle(x, y, this.radius, this.color);
 };
 
-/**
- * Updates all planets.
- *
- * @param {Number} delta
- *   The amount of time since the last update, in seconds.
- */
- function update(delta) {
-    for (var i = 0, l = planets.length; i < l; i++) {
-        planets[i].update(delta);
-    }
-}
 
-/**
- * Draws all planets.
- *
- * @param {Number} interpolationPercentage
- *   How much to interpolate between frames.
- */
-function draw(interpolationPercentage) {
+function update({ timeStep }) {
+    for (var i = 0, l = planets.length; i < l; i++) {
+        planets[i].update(timeStep);
+    }
+};
+
+
+function draw({ alpha }) {
     context.clearRect(0, 0, canvas.width, canvas.height);
     for (var i = 0, l = planets.length; i < l; i++) {
-        planets[i].draw(interpolationPercentage);
+        planets[i].draw(alpha);
     }
 }
 
-/**
- * Updates the FPS counter.
- *
- * @param {Number} fps
- *   The smoothed frames per second.
- * @param {Boolean} panic
- *   Whether the main loop panicked because the simulation fell too far behind
- *   real time.
- */
-function end(fps, panic) {
+function fps({ fps }){
     fpsCounter.textContent = Math.round(fps) + ' FPS';
-    //fpsCounter.textContent = fps + ' FPS';
-    if (panic) {
-        // This pattern introduces non-deterministic behavior, but in this case
-        // it's better than the alternative (the application would look like it
-        // was running very quickly until the simulation caught up to real
-        // time). See the documentation for `MainLoopX.end` for additional
-        // explanation.
-        var discardedTime = Math.round(MainLoopX.resetFrameDelta());
-        console.warn('Main loop panicked, probably because the browser tab was put in the background. Discarding ' + discardedTime + 'ms');
-    }
 }
+
+function panic(){
+    var discardedTime = Math.round(MainLoopX.resetFrameDelta());
+    console.warn('Main loop panicked, probably because the browser tab was put in the background. Discarding ' + discardedTime + 'ms');
+}
+
 
 // Set up the canvas.
 var canvas = document.getElementById('canvas'),
@@ -156,9 +144,11 @@ var smallerDimension = Math.min(window.innerWidth, window.innerHeight),
     planets = [sun, earth, moon, jupiter];
 
 // Start the main loop
-MLX.update = update;
-MLX.draw = draw;
-MLX.end = end;
+MLX.on('update', update);
+MLX.on('draw', draw);
+MLX.on('fps', fps);
+MLX.on('panic', panic);
+
 MLX.start();
 
 
@@ -168,26 +158,26 @@ MLX.start();
 document.getElementById('fps').addEventListener('input', function() {
     fpsValue.textContent = Math.round(this.value);
     var val = parseInt(this.value, 10);
-    MLX.dev.maxFPS = val;
+    MLX.setMaxFPS(val);
 });
 // Throttle the FPS when the slider value is set.
 document.getElementById('fps').addEventListener('change', function() {
     var val = parseInt(this.value, 10);
     fpsValue.textContent = Math.round(this.value);
-    MLX.dev.maxFPS = val;
+    MLX.setMaxFPS(val);
 });
 
 // Update the slider value label while the slider is being dragged.
 document.getElementById('factor').addEventListener('input', function() {
     var val = parseFloat(this.value);
     factorValue.textContent = val + ' steps/sec';
-    MLX.dev.speed = val;
+    MLX.setConfig('timeStep', 1000/val);
 });
 
 document.getElementById('factor').addEventListener('change', function() {
     var val = parseFloat(this.value);
     factorValue.textContent = val + ' steps/sec';
-    MLX.dev.speed = val;
+    MLX.setConfig('timeStep', 1000/val);
 });
 
 
@@ -195,13 +185,13 @@ document.getElementById('factor').addEventListener('change', function() {
 document.getElementById('step').addEventListener('input', function() {
     stepValue.textContent = this.value;
     var val = parseFloat(this.value);
-    MLX.dev.steps = val;
+    MLX.setConfig('simulationTimeStep', 1000 / val);
 });
 
 document.getElementById('step').addEventListener('change', function() {
     var val = parseFloat(this.value);
     stepValue.textContent = val;
-    MLX.dev.steps = val;
+    MLX.setConfig('simulationTimeStep', 1000 / val);
 });
 
 //#endregion

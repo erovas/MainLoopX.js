@@ -1,299 +1,599 @@
-/*!
- * MainLoopX.js v1.1.0
- * [Back-compatibility: IE9+]
- * Copyright (c) 2021, Emanuel Rojas Vásquez
- * MIT License
- * https://github.com/erovas/MainLoopX.js
- */
-(function(window){
+// MainLoopX.js — v2.0
 
-    if(window.MainLoopX)
-        return console.error('MainLoopX.js has already been defined');
+// ---------------------------------------------------------------------------
+// Configuración
+// ---------------------------------------------------------------------------
 
-    var ONE_THOUSAND = 1000,
+const DEFAULT_CONFIG = Object.freeze({
+    simulationTimeStep: 1000 / 60,  // ms por paso de simulación
+    timeStep:           1000 / 60,  // dt entregado a 'update'
+    frameDelay:         1000 / 60,  // ms entre frames renderizados (FPS cap)
+    fpsUpdateInterval:  1000,       // ms entre muestras de FPS
+    fpsAlpha:           0.9,        // peso EMA del FPS (0..1)
+    maxUpdateSteps:     240,        // techo anti "spiral of death"
+    frameBudget:        0,          // ms; 0 = 'slowframe' desactivado
+    pauseOnHidden:      false,      // auto pause/resume en visibilitychange
+});
 
-        //Modificables por el programador
-        simulationTimeStep = ONE_THOUSAND / 60,
-        timeStep = simulationTimeStep,
-        frameDelay = simulationTimeStep,
-        fpsUpdateInterval = ONE_THOUSAND,
-        fpsAlpha = 0.9,
-        maxUpdateSteps = 240,  //agregado mio
+const VALIDATORS = {
+    simulationTimeStep: (v) => typeof v === 'number' && Number.isFinite(v) && v > 0,
+    timeStep:           (v) => typeof v === 'number' && Number.isFinite(v) && v > 0,
+    frameDelay:         (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0,
+    fpsUpdateInterval:  (v) => typeof v === 'number' && Number.isFinite(v) && v > 0,
+    fpsAlpha:           (v) => typeof v === 'number' && v >= 0 && v <= 1,
+    maxUpdateSteps:     (v) => Number.isInteger(v) && v >= 1,
+    frameBudget:        (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0,
+    pauseOnHidden:      (v) => typeof v === 'boolean',
+};
 
-        //Para calculos del mainloop
-        fps = 0,
-        frameDelta = 0,
-        lastFrameTimeMs = 0,
-        lastTimestampCompensated = 0,
-        elapsedTime = 0,
-        lastFpsUpdate = 0,
-        framesSinceLastFpsUpdate = 0,
-        numUpdateSteps = 0,
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
 
-        //Para reset a default
-        cache_simulationTimeStep = simulationTimeStep,
-        cache_timeStep = timeStep,
-        cache_frameDelay = frameDelay,
-        cache_fpsUpdateInterval = fpsUpdateInterval,
-        cache_fpsAlpha = fpsAlpha,
+const Lifecycle = Object.freeze({
+    IDLE:    'idle',
+    RUNNING: 'running',
+    PAUSED:  'paused',
+});
 
-        //Indicadores (flags) del mainloop
-        running = false,
-        started = false,
-        panic = false,
+const ErrorPolicy = Object.freeze({
+    CONTINUE: 'continue',  // notifica y sigue
+    STOP:     'stop',      // notifica y detiene el loop
+});
 
-        //Callbacks del mainloop
-        NOOP = function() {},
-        raw = NOOP,
-        begin = NOOP,
-        update = NOOP,
-        draw = NOOP,
-        end = NOOP,
-        reset = NOOP,
+// ---------------------------------------------------------------------------
+// Fases de despacho
+//   canAbort: true  → devolver false o lanzar aborta el frame actual.
+//   canAbort: false → devolver false se ignora; lanzar aplica política de
+//                     error (puede detener el loop), pero NO aborta el frame.
+// ---------------------------------------------------------------------------
+
+const PHASES = Object.freeze({
+    // Frame (controlan el flujo)
+    raw:          { canAbort: true  },
+    begin:        { canAbort: true  },
+    update:       { canAbort: true  },
+    draw:         { canAbort: true  },
+    end:          { canAbort: true  },
+    // Ciclo de vida
+    start:        { canAbort: false },
+    pause:        { canAbort: false },
+    resume:       { canAbort: false },
+    stop:         { canAbort: false },
+    destroy:      { canAbort: false },
+    reset:        { canAbort: false },
+    // Notificaciones de frame
+    tick:         { canAbort: false },
+    firstframe:   { canAbort: false },
+    fps:          { canAbort: false },
+    panic:        { canAbort: false },
+    catchup:      { canAbort: false },
+    slowframe:    { canAbort: false },
+    // Entorno
+    visibility:   { canAbort: false },
+    configchange: { canAbort: false },
+    // Errores
+    error:        { canAbort: false },
+});
+
+// --------------------------------------------------------------------------- //
+
+export class MainLoopX {
+
+    //#region Statics
+
+    static VERSION    = '2.0.0';
+    static Lifecycle  = Lifecycle;
+    static ErrorPolicy = ErrorPolicy;
+    static #defaultScheduler() {
+        const raf = globalThis.requestAnimationFrame?.bind(globalThis);
+        const caf = globalThis.cancelAnimationFrame?.bind(globalThis);
         
-        //Para el "while(true)"
-        rAF = window.requestAnimationFrame,
-        cAF = window.cancelAnimationFrame,
-        rafHandleIndex;
-
-    function isNumber(obj){
-        return typeof obj === 'number';
+        if (!raf) 
+            throw new Error('No requestAnimationFrame available; provide a scheduler.');
+        
+        let handle = null;
+        
+        return {
+            schedule(cb) { 
+                handle = raf(cb); 
+                return handle; 
+            },
+            cancel() { 
+                if (handle !== null) { 
+                    caf(handle); 
+                    handle = null; 
+                } 
+            },
+        };
     }
 
-    function isFunction(obj){
-        return typeof obj === 'function';
+    //#endregion
+
+    // ------------------------------------------------------------------------- //
+
+    //#region Properties
+
+    #scheduler;
+    #config       = { ...DEFAULT_CONFIG };
+    #lifecycle    = Lifecycle.IDLE;
+    #pausedAt     = 0;
+    /** @type {Map<string, Set<Function>>} */
+    #listeners    = new Map();
+
+    #errorPolicy      = ErrorPolicy.CONTINUE;
+    #errorThreshold   = 10;
+    #consecutiveErrors = 0;
+    /** @type {string} */
+    #lastFailedPhase  = null;
+
+    #boundAnimate = (ts) => this.#animate(ts);
+
+    #autoPaused       = false;
+    #firstFrameEmitted = false;
+    #wasPanicking      = false;
+    #destroyed         = false;
+    #visibilityBound   = false;
+
+    #state = {
+        elapsedTime: 0,
+        frameDelta: 0,
+        lastFrameTimeMs: 0,
+        lastTimestampCompensated: 0,
+        lastFpsUpdate: 0,
+        framesSinceLastFpsUpdate: 0,
+        numUpdateSteps: 0,
+        fps: 0,
+        panic: false,
+    };
+
+    //#endregion
+
+    // ------------------------------------------------------------------------- //
+
+    constructor({ scheduler, config } = {}) {
+        this.#scheduler = scheduler ?? MainLoopX.#defaultScheduler();
+        if (config) for (const [k, v] of Object.entries(config)) 
+            this.setConfig(k, v);
     }
 
-    function animate(timestamp) {
-
-        rafHandleIndex = rAF(animate);
-        elapsedTime = timestamp - lastTimestampCompensated;
-
-        raw(fps, panic,   timestamp, frameDelta, lastFrameTimeMs, elapsedTime, lastFpsUpdate, framesSinceLastFpsUpdate, numUpdateSteps);
-
-        //Limitacion de FPS
-        if(elapsedTime < frameDelay)
-            return;
-
-        frameDelta += timestamp - lastFrameTimeMs;
-        lastFrameTimeMs = timestamp;
-        lastTimestampCompensated = timestamp - (elapsedTime % frameDelay);
-
-        begin(fps, panic,   timestamp, frameDelta, lastFrameTimeMs, elapsedTime, lastFpsUpdate, framesSinceLastFpsUpdate, numUpdateSteps);
     
-        //Calculo de los FPS
-        if (timestamp > lastFpsUpdate + fpsUpdateInterval) {
-            fps = fpsAlpha * framesSinceLastFpsUpdate * ONE_THOUSAND / (timestamp - lastFpsUpdate) + (1 - fpsAlpha) * fps;
-            lastFpsUpdate = timestamp;
-            framesSinceLastFpsUpdate = 0;
+    // ------------------------------------------------------------------------- //
+
+    //#region Configuration
+
+    get config() { return { ...this.#config }; }
+
+    setConfig(key, value) {
+        if (!(key in DEFAULT_CONFIG)) 
+            throw new Error(`Unknown config key: "${key}"`);
+
+        if (!VALIDATORS[key](value)) 
+            throw new TypeError(`Invalid value for "${key}": ${value}`);
+
+        const oldValue = this.#config[key];
+        
+        if (oldValue === value) 
+            return this;
+
+        this.#config[key] = value;
+        this.#dispatch('configchange', { key, value, oldValue, config: this.config });
+        return this;
+    }
+
+    setMaxFPS(fps) {
+        if (typeof fps !== 'number' || !Number.isFinite(fps) || fps <= 0)
+            throw new TypeError('maxFPS must be a finite number > 0');
+        
+        return this.setConfig('frameDelay', 1000 / fps);
+    }
+
+    setErrorPolicy(policy, { threshold = 10 } = {}) {
+        if (!Object.values(ErrorPolicy).includes(policy))
+            throw new TypeError(`Unknown error policy: "${policy}"`);
+        
+        this.#errorPolicy    = policy;
+        this.#errorThreshold = threshold;
+        return this;
+    }
+
+    //#endregion
+
+    // ------------------------------------------------------------------------- //
+
+    //#region Events
+
+    /**
+     * 
+     * @param {string} phase 
+     * @param {Function} handler 
+     * @returns 
+     */
+    on(phase, handler) {
+        if (!PHASES[phase]) 
+            throw new TypeError(`Unknown phase: "${phase}"`);
+
+        if (typeof handler !== 'function') 
+            throw new TypeError('Handler must be a function');
+
+        if (!this.#listeners.has(phase)) 
+            this.#listeners.set(phase, new Set());
+
+        this.#listeners.get(phase).add(handler);
+        return this;
+    }
+
+    /**
+     * 
+     * @param {string} phase 
+     * @param {Function} handler 
+     * @returns 
+     */
+    off(phase, handler) {
+        this.#listeners.get(phase)?.delete(handler);
+        return this;
+    }
+
+    //#endregion
+
+    // ------------------------------------------------------------------------- //
+
+    //#region Life Cycle
+
+    get lifecycle() { return this.#lifecycle; }
+    get isRunning() { return this.#lifecycle === Lifecycle.RUNNING; }
+    get isPaused()  { return this.#lifecycle === Lifecycle.PAUSED; }
+    get isIdle()    { return this.#lifecycle === Lifecycle.IDLE; }
+    get FPS()       { return this.#state.fps; }
+    get state()     { return { ...this.#state }; }
+    get errorState() {
+        return Object.freeze({
+            consecutive:     this.#consecutiveErrors,
+            lastFailedPhase: this.#lastFailedPhase,
+            policy:          this.#errorPolicy,
+            threshold:       this.#errorThreshold,
+        });
+    }
+
+    start() {
+        if (this.#destroyed) 
+            throw new Error('MainLoopX instance has been destroyed');
+
+        if (this.#lifecycle === Lifecycle.RUNNING) 
+            return this;
+
+        const now = performance.now();
+        if (this.#lifecycle === Lifecycle.IDLE) {
+            this.#resetTiming(now);
+            this.#firstFrameEmitted = false;
+            this.#wasPanicking = false;
+            this.#autoPaused = false;
+            this.#consecutiveErrors = 0;
+            this.#lastFailedPhase = null;
         }
 
-        framesSinceLastFpsUpdate++;
+        this.#lifecycle = Lifecycle.RUNNING;
+        this.#bindVisibility();
+        this.#scheduleNext();
+        this.#dispatch('start', { timestamp: now, state: this.#state });
+        return this;
+    }
 
-        panic = false;
-    
-        //Simulacion
-        numUpdateSteps = 0;
-        while (frameDelta >= simulationTimeStep) {
-            update(timeStep);
-            frameDelta -= simulationTimeStep;
+    pause() {
+        if (this.#lifecycle !== Lifecycle.RUNNING) 
+            return this;
 
-            if (++numUpdateSteps >= maxUpdateSteps) {
-                panic = true;
+        this.#scheduler.cancel();
+        this.#pausedAt = performance.now();
+        this.#lifecycle = Lifecycle.PAUSED;
+        this.#dispatch('pause', { timestamp: this.#pausedAt, state: this.#state });
+        return this;
+    }
+
+    resume() {
+        if (this.#lifecycle !== Lifecycle.PAUSED) 
+            return this;
+
+        this.#autoPaused = false;
+        const now = performance.now();
+        const paused = now - this.#pausedAt;
+        // Compensa el tiempo pausado: no debe acumularse como frameDelta.
+        this.#state.lastFrameTimeMs          += paused;
+        this.#state.lastTimestampCompensated += paused;
+        this.#state.lastFpsUpdate            += paused;
+        this.#lifecycle = Lifecycle.RUNNING;
+        this.#scheduleNext();
+        this.#dispatch('resume', {
+            timestamp: now,
+            pausedDuration: paused,
+            state: this.#state,
+        });
+        return this;
+    }
+
+    stop() {
+        if (this.#lifecycle === Lifecycle.IDLE) 
+            return this;
+
+        this.#scheduler.cancel();
+        this.#resetTiming(0);
+        this.#lifecycle = Lifecycle.IDLE;
+        this.#autoPaused = false;
+        this.#wasPanicking = false;
+        this.#firstFrameEmitted = false;
+        this.#unbindVisibility();
+        this.#dispatch('stop', { state: this.#state });
+        return this;
+    }
+
+    destroy() {
+        if (this.#destroyed) 
+            return this;
+
+        this.#destroyed = true;
+        if (this.#lifecycle !== Lifecycle.IDLE) 
+            this.stop();
+
+        this.#unbindVisibility();
+        this.#dispatch('destroy', { state: this.#state });
+        this.#listeners.clear();
+        return this;
+    }
+
+    //#endregion
+
+    // ------------------------------------------------------------------------- //
+
+    //#region Utils
+
+    resetFrameDelta() { 
+        this.#state.frameDelta = 0; 
+        return this; 
+    }
+    resetUser() { 
+        this.#dispatch('reset', { state: this.#state }); 
+        return this; 
+    }
+
+    //#endregion
+
+    // ------------------------------------------------------------------------- //
+
+    //#region Internals
+
+    #scheduleNext() { this.#scheduler.schedule(this.#boundAnimate); }
+
+    /**
+     * 
+     * @param {Number} now 
+     */
+    #resetTiming(now) {
+        const s = this.#state;
+        s.elapsedTime = 0;
+        s.frameDelta = 0;
+        s.lastFrameTimeMs = now;
+        s.lastTimestampCompensated = now;
+        s.lastFpsUpdate = now;
+        s.framesSinceLastFpsUpdate = 0;
+        s.numUpdateSteps = 0;
+        s.panic = false;
+    }
+
+    #bindVisibility() {
+        if (this.#visibilityBound) 
+            return;
+
+        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') 
+            return;
+
+        document.addEventListener('visibilitychange', this.#onVisibilityChange);
+        this.#visibilityBound = true;
+    }
+
+    #unbindVisibility() {
+        if (!this.#visibilityBound) 
+            return;
+
+        document.removeEventListener('visibilitychange', this.#onVisibilityChange);
+        this.#visibilityBound = false;
+    }
+
+    #onVisibilityChange = () => {
+        if (typeof document === 'undefined') 
+            return;
+
+        const hidden = document.hidden;
+        if (this.#config.pauseOnHidden) {
+            if (hidden && this.#lifecycle === Lifecycle.RUNNING) {
+                this.pause();
+                this.#autoPaused = true;
+            } else if (!hidden && this.#autoPaused && this.#lifecycle === Lifecycle.PAUSED) {
+                this.#autoPaused = false;
+                this.resume();
+            }
+        }
+        this.#dispatch('visibility', { hidden, state: this.#state });
+    }
+
+    /**
+     * 
+     * @param {string} phase 
+     * @param {*} payload 
+     * @returns 
+     */
+    #dispatch(phase, payload = {}) {
+        const handlers = this.#listeners.get(phase);
+        if (!handlers || handlers.size === 0) {
+            // Si la fase que falló por última vez ya no tiene handlers,
+            // no hay nada que pueda "volver a tener éxito": limpiamos.
+            if (phase !== 'error' && phase === this.#lastFailedPhase) {
+                this.#consecutiveErrors = 0;
+                this.#lastFailedPhase = null;
+            }
+            return true;
+        }
+
+        const meta = PHASES[phase];
+        let aborted = false;
+        let errorInDispatch = false;
+
+        for (const handler of handlers) {
+            try {
+                const result = handler(payload);
+                if (meta.canAbort && result === false) {
+                    aborted = true;
+                    break;
+                }
+                if (result && typeof result.then === 'function') {
+                    result.catch((err) => this.#handleError(err, phase, true));
+                }
+            } catch (err) {
+                // 'error' nunca se auto-despacha: evita recursión infinita.
+                if (phase === 'error') {
+                    console.error(`[MainLoopX] listener error in "error":`, err);
+                    continue;
+                }
+                errorInDispatch = true;
+                const cont = this.#handleError(err, phase, false);
+                if (!cont && meta.canAbort) {
+                    aborted = true;
+                    break;
+                }
+            }
+        }
+
+        // Reset per-phase: si la fase que falló por última vez se ejecutó
+        // completa y sin errores, la racha se rompe.
+        if (!errorInDispatch && phase !== 'error' && phase === this.#lastFailedPhase) {
+            this.#consecutiveErrors = 0;
+            this.#lastFailedPhase = null;
+        }
+
+        return !aborted;
+    }
+
+    /**
+     * 
+     * @param {*} error 
+     * @param {string} phase 
+     * @param {boolean} isAsync 
+     * @returns 
+     */
+    #handleError(error, phase, isAsync) {
+        this.#consecutiveErrors++;
+        this.#lastFailedPhase = phase;
+
+        const reached    = this.#errorThreshold > 0 && this.#consecutiveErrors >= this.#errorThreshold;
+        const shouldStop = this.#errorPolicy === ErrorPolicy.STOP || reached;
+
+        this.#dispatch('error', {
+            error,
+            phase,
+            consecutive: this.#consecutiveErrors,
+            async: isAsync,
+            stopped: shouldStop && !isAsync,
+            state: this.#state,
+        });
+
+        if (shouldStop) {
+            console.error(`[MainLoopX] Stopping after ${this.#consecutiveErrors} consecutive error(s) in "${phase}":`, error);
+            this.stop();
+            return isAsync;
+        }
+
+        return true;
+    }
+
+    /**
+     * 
+     * @param {Number} timestamp 
+     * @returns 
+     */
+    #animate(timestamp) {
+        if (this.#lifecycle !== Lifecycle.RUNNING) 
+            return;
+
+        this.#scheduleNext();
+
+        const s = this.#state;
+        const cfg = this.#config;
+        const measureBudget = cfg.frameBudget > 0;
+        const frameStart = measureBudget ? performance.now() : 0;
+
+        s.elapsedTime = timestamp - s.lastTimestampCompensated;
+
+        if (!this.#dispatch('raw', { timestamp, state: s })) 
+            return;
+
+        this.#dispatch('tick', { timestamp, state: s });
+
+        // FPS cap: no simular ni acumular delta si no toca renderizar.
+        if (s.elapsedTime < cfg.frameDelay) 
+            return;
+
+        s.frameDelta += timestamp - s.lastFrameTimeMs;
+        s.lastFrameTimeMs = timestamp;
+        s.lastTimestampCompensated = timestamp - (s.elapsedTime % cfg.frameDelay);
+
+        if (!this.#dispatch('begin', { timestamp, state: s })) 
+            return;
+
+        const fpsElapsed = timestamp - s.lastFpsUpdate;
+        
+        if (fpsElapsed >= cfg.fpsUpdateInterval) {
+            const instantFps = (s.framesSinceLastFpsUpdate * 1000) / fpsElapsed;
+            s.fps = cfg.fpsAlpha * instantFps + (1 - cfg.fpsAlpha) * s.fps;
+            s.lastFpsUpdate = timestamp;
+            s.framesSinceLastFpsUpdate = 0;
+            this.#dispatch('fps', { fps: s.fps, state: s });
+        }
+        
+        s.framesSinceLastFpsUpdate++;
+
+        s.panic = false;
+        s.numUpdateSteps = 0;
+        while (s.frameDelta >= cfg.simulationTimeStep) {
+            if (!this.#dispatch('update', { timeStep: cfg.timeStep, state: s })) 
+                return;
+        
+            s.frameDelta -= cfg.simulationTimeStep;
+            if (++s.numUpdateSteps >= cfg.maxUpdateSteps) {
+                s.panic = true;
+                this.#wasPanicking = true;
+                this.#dispatch('panic', {
+                    frameDelta: s.frameDelta,
+                    numUpdateSteps: s.numUpdateSteps,
+                    state: s,
+                });
                 break;
             }
         }
 
-        //Renderizado
-        draw(frameDelta / simulationTimeStep);
-    
-        // Run any updates that are not dependent on time in the simulation. See
-        end(fps, panic,   timestamp, frameDelta, lastFrameTimeMs, elapsedTime, lastFpsUpdate, framesSinceLastFpsUpdate, numUpdateSteps);
-    }
+        if (!s.panic && this.#wasPanicking) {
+            this.#wasPanicking = false;
+            this.#dispatch('catchup', { timestamp, state: s });
+        }
 
-    function start(){
-        if (started)
+        const alpha = s.frameDelta / cfg.simulationTimeStep;
+
+        if (!this.#dispatch('draw', { alpha, state: s })) 
             return;
 
-        started = true;
-        rafHandleIndex = rAF(function(timestamp) {
-            // Render the initial state before any updates occur.
-            draw(1);
-            running = true;
-            lastFrameTimeMs = timestamp;
-            lastFpsUpdate = timestamp;
-            framesSinceLastFpsUpdate = 0;
+        if (!this.#dispatch('end', { timestamp, state: s })) 
+            return;
 
-            // Start the main loop.
-            rafHandleIndex = rAF(animate);
-        });
+        if (!this.#firstFrameEmitted) {
+            this.#firstFrameEmitted = true;
+            this.#dispatch('firstframe', { timestamp, state: s });
+        }
+
+        if (measureBudget) {
+            const elapsed = performance.now() - frameStart;
+            if (elapsed > cfg.frameBudget)
+                this.#dispatch('slowframe', { elapsed, budget: cfg.frameBudget, state: s });
+        }
     }
 
-    function stop() {
-        running = false;
-        started = false;
-        cAF(rafHandleIndex);
-    }
+    //#endregion
 
-    function resetDefaultValues(){
-        timeStep = cache_timeStep;
-        simulationTimeStep = cache_simulationTimeStep;
-        frameDelay = cache_frameDelay;
-        fpsUpdateInterval = cache_fpsUpdateInterval;
-        fpsAlpha = cache_fpsAlpha;
-    }
-
-    function resetFrameDelta() {
-        var oldFrameDelta = frameDelta;
-        frameDelta = 0;
-        return oldFrameDelta;
-    }
-
-    window.MainLoopX = window.MLX = {
-
-        advanced: {
-
-            get timeStep(){
-                return timeStep;
-            },
-    
-            set timeStep(value){
-                if(isNumber(value) && value >= 0)
-                    timeStep = value;
-            },
-    
-            get simulationTimeStep(){
-                return simulationTimeStep;
-            },
-    
-            set simulationTimeStep(value){
-                if(isNumber(value) && value > 0)
-                    simulationTimeStep = value;
-            },
-    
-            get frameDelay(){
-                return frameDelay;
-            },
-    
-            set frameDelay(value){
-                if(isNumber(value) && value > 0)
-                    frameDelay = value;
-            },
-
-            get fpsUpdateInterval(){
-                return fpsUpdateInterval;
-            },
-
-            set fpsUpdateInterval(value){
-                if(isNumber(value) && value >= 0)
-                    fpsUpdateInterval = value;
-            },
-
-            get fpsAlpha(){
-                return fpsAlpha;
-            },
-
-            set fpsAlpha(value){
-                if(isNumber(value) && value >= 0)
-                    fpsAlpha = value;
-            },
-
-            get maxUpdateSteps(){
-                return maxUpdateSteps;
-            },
-
-            set maxUpdateSteps(value){
-                if(isNumber(value) && value > 0)
-                    maxUpdateSteps = value;
-            },
-
-            get FPS(){
-                return fps;
-            }
-
-        },
-
-        dev: {
-
-            get speed(){
-                return Math.round(ONE_THOUSAND / simulationTimeStep);
-            },
-
-            set speed(value){
-                if(!isNumber(value) || value <= 0 || value > 600)
-                    return;
-
-                simulationTimeStep = ONE_THOUSAND / Math.round(value);
-            },
-
-            get maxFPS(){
-                return Math.round(ONE_THOUSAND / frameDelay);
-            },
-
-            set maxFPS(value){
-                if(!isNumber(value) || value === Infinity || value <= 0)
-                    return;
-
-                fps = Math.round(value);
-                frameDelay = ONE_THOUSAND / fps;
-            },
-
-            get steps(){
-                return Math.round(ONE_THOUSAND / timeStep);
-            },
-
-            set steps(value){
-                if(!isNumber(value) || value < 1 || value > 144)
-                    return;
-
-                timeStep = ONE_THOUSAND /  Math.round(value);
-            },
-
-            get FPS(){
-                return Math.round(fps);
-            }
-
-        },
-
-        get isRunning(){
-            return running;
-        },
-
-        set raw(fun){
-            raw = isFunction(fun)? fun : raw;
-        },
-
-        set begin(fun) {
-            begin = isFunction(fun)? fun : begin;
-        },
-
-        set update(fun){
-            update = isFunction(fun)? fun : update;
-        },
-
-        set draw(fun){
-            draw = isFunction(fun)? fun : draw;
-        },
-
-        set end(fun){
-            end = isFunction(fun)? fun : end;
-        },
-
-        set reset(fun){
-            reset = isFunction(fun)? fun : reset;
-        },
-
-        resetDefaultValues: resetDefaultValues,
-
-        resetFrameDelta: resetFrameDelta,
-
-        resetUser: function(){
-            reset();
-        },
-
-        start: start,
-
-        stop: stop
-    }
-
-})(window);
+}
