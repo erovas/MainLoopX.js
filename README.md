@@ -424,8 +424,12 @@ v2.0 is **not backward compatible**. Migration guide:
 
 ---
 
+## Example
+
+https://erovas.github.io/MainLoopX.js/
+
 ## Notes
 
-- **License**: MIT
+- **License**: [MIT-licensed](https://github.com/erovas/MainLoopX.js/blob/main/LICENSE).
 - **Compatibility**: All modern browsers, plus Node.js and Web Workers via a custom `Scheduler`
 - **Dependencies**: None
