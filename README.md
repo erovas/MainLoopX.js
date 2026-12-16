@@ -103,6 +103,8 @@ const loop = new MainLoopX({
     maxUpdateSteps:     240,         // anti "spiral of death" cap
     frameBudget:        16,          // ms; emits 'slowframe' if exceeded
     pauseOnHidden:      true,        // auto-pause on tab visibility
+    timeScale:          1,           // Global simulation speed multiplier; 0 = paused
+    maxFrameDelta:      250,         // Max ms added to frameDelta per frame. 0 disables the cap.
   },
 });
 ```
