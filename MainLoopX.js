@@ -118,8 +118,18 @@ export class MainLoopX {
     }
 
     static #validateClock(c) {
-        if (!c || typeof c.now !== 'function') 
+        if (!c || typeof c.now !== 'function')
             throw new TypeError('clock must be an object with a now() method');
+        
+        let sample;
+        try {
+            sample = c.now();
+        } catch (err) {
+            throw new TypeError(`clock.now() threw: ${err.message}`, { cause: err });
+        }
+        if (typeof sample !== 'number' || !Number.isFinite(sample))
+            throw new TypeError(`clock.now() must return a finite number, got: ${sample}`);
+        
     }
 
     //#endregion
@@ -168,6 +178,7 @@ export class MainLoopX {
      * @type {{ now: () => number }}
      */
     #clock;
+    #firstFrameValidated = false;
 
     //#endregion
 
@@ -379,6 +390,7 @@ export class MainLoopX {
         this.#autoPaused = false;
         this.#wasPanicking = false;
         this.#firstFrameEmitted = false;
+        this.#firstFrameValidated = false;
         this.#unbindVisibility();
         this.#dispatch('stop', { state: this.#state });
         return this;
@@ -623,6 +635,11 @@ export class MainLoopX {
         if (this.#lifecycle !== Lifecycle.RUNNING) 
             return;
 
+        if (!this.#firstFrameValidated) {
+            this.#firstFrameValidated = true;
+            this.#validateTimestampBase(timestamp);
+        }
+
         this.#scheduleNext();
 
         const s = this.#state;
@@ -753,6 +770,22 @@ export class MainLoopX {
 
         const detail = method ? ` (${method})` : '';
         throw new Error(`MainLoopX instance has been destroyed${detail}`);
+    }
+
+    #validateTimestampBase(timestamp) {
+        const now = this.#clock.now();
+        const diff = Math.abs(timestamp - now);
+
+        if (diff > 1000) {
+            console.warn(
+                `[MainLoopX] Scheduler timestamp (${timestamp.toFixed(2)}) and ` +
+                `clock.now() (${now.toFixed(2)}) differ by ${diff.toFixed(0)} ms. ` +
+                `They must share the same time origin. ` +
+                `The first frame may behave unpredictably (silent stall or panic). ` +
+                `Fix: use the same base for both (e.g. performance.now()) ` +
+                `or pass matching custom implementations.`
+            );
+        }
     }
 
     //#endregion

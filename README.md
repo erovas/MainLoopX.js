@@ -377,6 +377,95 @@ loop.resetFPS();
 
 ---
 
+## Time sources
+
+MainLoopX uses **two** time sources:
+
+- The **scheduler's timestamp** — delivered to `schedule(callback)` and passed
+  to `#animate`. Used for simulation timing (`elapsedTime`, `frameDelta`,
+  FPS sampling, FPS cap compensation).
+- **`clock.now()`** — used for operations that are independent of the animation
+  frame: `start`/`pause`/`resume` anchors, `resetTiming`/`resetFPS`,
+  `frameBudget` measurement, `frameStartTime`/`lastUpdateTime`.
+
+### Contract
+
+The two sources **must**:
+
+1. **Share the same time origin** — `scheduler timestamp` and `clock.now()`
+   values must be on the same base. If one returns `performance.now()`
+   (milliseconds since page load) and the other returns `Date.now()`
+   (milliseconds since the Unix epoch), `start()` and the first `#animate`
+   disagree about the current time and the loop stalls.
+2. **Be monotonically increasing** — each successive value must be `>=` the
+   previous one. `performance.now()` and the `requestAnimationFrame` timestamp
+   both satisfy this by spec. `Date.now()` can go backwards on NTP sync;
+   avoid it, or use a monotonic wrapper.
+3. **Be in milliseconds**. All internal calculations assume ms.
+
+### Defaults satisfy the contract
+
+`MainLoopX`'s default scheduler uses `globalThis.requestAnimationFrame` and
+its default clock uses `performance.now()`. Both are on the same
+`DOMHighResTimeStamp` base and both are monotonic — the contract holds
+automatically.
+
+### Custom scheduler or clock
+
+If you inject a custom scheduler or a custom clock, **you are responsible for
+the contract**. Common pitfalls:
+
+- **Mixing bases.** Custom scheduler uses `Date.now()` but clock uses
+  `performance.now()`, or vice versa → base mismatch.
+- **A scheduler that doesn't pass a timestamp** (e.g. a `setInterval` wrapper
+  calling `cb()` with no argument) → `timestamp` is `undefined`, `elapsedTime`
+  becomes `NaN`.
+- **A non-monotonic clock.** `Date.now()` after an NTP correction, or a custom
+  clock that resets.
+- **Units mismatch.** Scheduler timestamp in seconds but clock in milliseconds.
+
+### Validation
+
+`MainLoopX` performs two checks:
+
+1. **At construction** — `clock.now()` is called once and must return a finite
+   number. Non-finite values, thrown exceptions, or non-numeric returns throw
+   `TypeError`.
+2. **On the first frame** — `scheduler timestamp` is compared with
+   `clock.now()`. If they differ by more than 1 second, a `console.warn` is
+   emitted explaining the likely base mismatch. The loop continues, but the
+   first frame's behavior may be unpredictable.
+
+Monotonicity is **not** checked at runtime — it can only be validated reliably
+by observing multiple samples over time, and violations usually surface as
+negative `elapsedTime` values in `state`. If you suspect monotonicity issues,
+monitor `loop.state.elapsedTime` for negative values.
+
+### Testing with virtual time
+
+When testing, use the **same fake-time source** for both:
+
+```javascript
+let fakeTime = 0;
+
+const loop = new MainLoopX({
+  scheduler: {
+    schedule: (cb) => { nextCb = () => cb(fakeTime); return 1; },
+    cancel:   () => { nextCb = null; },
+  },
+  clock: { now: () => fakeTime },
+});
+
+// Both sources share fakeTime — contract holds, no warnings.
+loop.start();
+fakeTime = 16.67;
+nextCb();   // #animate(16.67), clock.now() = 16.67, elapsedTime ≈ 16.67
+```
+
+The two warnings above (base mismatch on first frame, finite number at
+construction) will fire if you accidentally pass mismatched sources — use them
+as your first debugging step.
+
 ## Scheduler
 
 The loop uses `globalThis.requestAnimationFrame` by default. Inject a custom scheduler for tests, Workers, or non-browser environments:
@@ -391,6 +480,10 @@ const loop = new MainLoopX({
 ```
 
 The scheduler must implement two methods: `schedule(callback)` and `cancel()`.
+
+## Clock
+
+`clock.now()` must return a finite number in milliseconds, monotonically increasing, on the same time base as the scheduler's timestamp. See **Time sources** for the full contract.
 
 ---
 
