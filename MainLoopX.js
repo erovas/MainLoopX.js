@@ -457,6 +457,8 @@ export class MainLoopX {
         s.framesSinceLastFpsUpdate = 0;
         s.numUpdateSteps = 0;
         s.panic = false;
+        s.frameStartTime = 0;
+        s.lastUpdateTime = 0;
     }
 
     #bindVisibility() {
@@ -505,11 +507,11 @@ export class MainLoopX {
         const handlers = this.#listeners.get(phase);
 
         if (!handlers || handlers.size === 0) {
-            // Fase que falló ya no tiene handlers: no hay forma de que "vuelva
-            // a tener éxito", así que limpiamos su contador.
+            // Fase sin handlers: si tenía contador pendiente, limpiar.
             if (phase !== 'error' && this.#errorCountsByPhase.has(phase)) {
                 this.#errorCountsByPhase.delete(phase);
-                if (this.#lastFailedPhase === phase) this.#lastFailedPhase = null;
+                if (this.#lastFailedPhase === phase) 
+                    this.#lastFailedPhase = null;
             }
             return true;
         }
@@ -524,6 +526,8 @@ export class MainLoopX {
         const meta = PHASES[phase];
         let aborted = false;
         let errorInDispatch = false;
+        let hasPendingAsync = false;
+        const countAtDispatch = this.#errorCountsByPhase.get(phase) ?? 0;
 
         for (const handler of handlers) {
             try {
@@ -533,14 +537,23 @@ export class MainLoopX {
                     break;
                 }
                 if (result && typeof result.then === 'function') {
-                    Promise.resolve(result).catch((err) => {
-                        // 'error' nunca se auto-despacha: evita recursión infinita.
-                        if (phase === 'error') {
-                            console.error(`[MainLoopX] async listener error in "error":`, err);
-                            return;
+                    hasPendingAsync = true;
+                    Promise.resolve(result).then(
+                        () => {
+                            if (phase !== 'error' && (this.#errorCountsByPhase.get(phase) ?? 0) === countAtDispatch && this.#errorCountsByPhase.has(phase)) {
+                                this.#errorCountsByPhase.delete(phase);
+                                if (this.#lastFailedPhase === phase) 
+                                    this.#lastFailedPhase = null;
+                            }
+                        },
+                        (err) => {
+                            if (phase === 'error') {
+                                console.error(`[MainLoopX] async listener error in "error":`, err);
+                                return;
+                            }
+                            this.#handleError(err, phase, true);
                         }
-                        this.#handleError(err, phase, true);
-                    });
+                    );
                 }
             } catch (err) {
                 // 'error' nunca se auto-despacha: evita recursión infinita.
@@ -559,7 +572,7 @@ export class MainLoopX {
 
         // Reset per-phase: si la fase que falló por última vez se ejecutó
         // completa y sin errores, la racha se rompe.
-        if (!errorInDispatch && phase !== 'error' && this.#errorCountsByPhase.has(phase)) {
+        if (!errorInDispatch && !hasPendingAsync && phase !== 'error' && this.#errorCountsByPhase.has(phase)) {
             this.#errorCountsByPhase.delete(phase);
             if (this.#lastFailedPhase === phase) 
                 this.#lastFailedPhase = null;
