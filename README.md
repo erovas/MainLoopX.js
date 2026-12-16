@@ -86,6 +86,18 @@ const loop = new MainLoopX()
 
 `loop.lifecycle` returns the current state (`'idle' | 'running' | 'paused'`). Convenience getters: `isRunning`, `isPaused`, `isIdle`.
 
+> **Calling `stop()` / `pause()` from inside a handler** aborts the current
+> frame immediately. No remaining phases run after the lifecycle transition:
+> if you `pause()` in `update`, the rest of the `while`, `draw`, `end`,
+> `firstframe` and `slowframe` are skipped. The loop state is what
+> `pause()`/`stop()` left it in — no partial mutations leak into the next
+> frame.
+>
+> Do not call `stop()` followed by `start()` inside the same handler: the
+> in-flight frame is invalidated mid-way, and the remaining work will see the
+> reset timing. Restart from outside the frame (e.g., from `setTimeout(0)`)
+> or from a `pause`+`resume` cycle (which preserves the frame's timing).
+
 ---
 
 ## Configuration

@@ -637,7 +637,13 @@ export class MainLoopX {
         if (!this.#dispatch('raw', { timestamp, state: s })) 
             return;
 
+        if (this.#lifecycle !== Lifecycle.RUNNING) 
+            return;
+
         this.#dispatch('tick', { timestamp, state: s });
+
+        if (this.#lifecycle !== Lifecycle.RUNNING) 
+            return;
 
         if (scale === 0) 
             s.frameDelta = 0;
@@ -659,6 +665,9 @@ export class MainLoopX {
         if (!this.#dispatch('begin', { timestamp, state: s })) 
             return;
 
+        if (this.#lifecycle !== Lifecycle.RUNNING) 
+            return;
+
         const fpsElapsed = timestamp - s.lastFpsUpdate;
         
         if (fpsElapsed >= cfg.fpsUpdateInterval) {
@@ -667,6 +676,8 @@ export class MainLoopX {
             s.lastFpsUpdate = timestamp;
             s.framesSinceLastFpsUpdate = 0;
             this.#dispatch('fps', { fps: s.fps, state: s });
+            if (this.#lifecycle !== Lifecycle.RUNNING) 
+                return;
         }
         s.framesSinceLastFpsUpdate++;
 
@@ -674,6 +685,9 @@ export class MainLoopX {
         s.numUpdateSteps = 0;
         while (s.frameDelta >= effectiveSimStep) {
             if (!this.#dispatch('update', { timeStep: cfg.timeStep, state: s })) 
+                return;
+
+            if (this.#lifecycle !== Lifecycle.RUNNING) 
                 return;
 
             s.lastUpdateTime = this.#clock.now();
@@ -689,6 +703,8 @@ export class MainLoopX {
                         numUpdateSteps: s.numUpdateSteps,
                         state: s,
                     });
+                    if (this.#lifecycle !== Lifecycle.RUNNING) 
+                        return;
                     s.frameDelta %= effectiveSimStep;
                 }
                 break;
@@ -698,6 +714,8 @@ export class MainLoopX {
         if (!s.panic && this.#wasPanicking) {
             this.#wasPanicking = false;
             this.#dispatch('catchup', { timestamp, state: s });
+            if (this.#lifecycle !== Lifecycle.RUNNING) 
+                return;
         }
 
         const alpha = scale > 0 ? s.frameDelta / effectiveSimStep : 0;
@@ -705,12 +723,20 @@ export class MainLoopX {
         if (!this.#dispatch('draw', { alpha, state: s })) 
             return;
 
+        if (this.#lifecycle !== Lifecycle.RUNNING) 
+            return;
+
         if (!this.#dispatch('end', { timestamp, state: s })) 
+            return;
+
+        if (this.#lifecycle !== Lifecycle.RUNNING) 
             return;
 
         if (!this.#firstFrameEmitted) {
             this.#firstFrameEmitted = true;
             this.#dispatch('firstframe', { timestamp, state: s });
+            if (this.#lifecycle !== Lifecycle.RUNNING) 
+                return;
         }
 
         if (measureBudget) {
