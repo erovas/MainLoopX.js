@@ -93,8 +93,8 @@ export class MainLoopX {
         const raf = globalThis.requestAnimationFrame?.bind(globalThis);
         const caf = globalThis.cancelAnimationFrame?.bind(globalThis);
         
-        if (!raf) 
-            throw new Error('No requestAnimationFrame available; provide a scheduler.');
+        if (!raf || !caf) 
+            throw new Error('No requestAnimationFrame/cancelAnimationFrame available; provide a scheduler.');
         
         let handle = null;
         
@@ -207,7 +207,8 @@ export class MainLoopX {
         if (!Object.hasOwn(DEFAULT_CONFIG, key)) 
             throw new Error(`Unknown config key: "${key}"`);
 
-        if (!VALIDATORS[key](value)) 
+        const validator = VALIDATORS[key];
+        if (typeof validator !== 'function' || !validator(value))
             throw new TypeError(`Invalid value for "${key}": ${value}`);
 
         const oldValue = this.#config[key];
@@ -280,6 +281,12 @@ export class MainLoopX {
         return this;
     }
 
+    /**
+     * 
+     * @param {string} phase 
+     * @param {Function} handler 
+     * @returns 
+     */
     once(phase, handler) {
 
         if (typeof handler !== 'function') 
@@ -292,14 +299,24 @@ export class MainLoopX {
         return this.on(phase, wrapper);
     }
 
+    /**
+     * 
+     * @param {string} phase 
+     * @returns 
+     */
     clearListeners(phase) {
         this.#assertAlive();
         if (phase === undefined) {
             this.#listeners.clear();
+            this.#errorCountsByPhase.clear();
+            this.#lastFailedPhase = null;
         } else {
             if (!Object.hasOwn(PHASES, phase)) 
                 throw new TypeError(`Unknown phase: "${phase}"`);
             this.#listeners.delete(phase);
+            this.#errorCountsByPhase.delete(phase);
+            if (this.#lastFailedPhase === phase) 
+                this.#lastFailedPhase = null;
         }
         return this;
     }
@@ -337,7 +354,6 @@ export class MainLoopX {
         const now = this.#clock.now();
         this.#resetTiming(now);
         this.#firstFrameEmitted = false;
-        this.#wasPanicking = false;
         this.#autoPaused = false;
         this.#errorCountsByPhase.clear();
         this.#lastFailedPhase = null;
@@ -388,7 +404,6 @@ export class MainLoopX {
         this.#resetTiming(0);
         this.#lifecycle = Lifecycle.IDLE;
         this.#autoPaused = false;
-        this.#wasPanicking = false;
         this.#firstFrameEmitted = false;
         this.#firstFrameValidated = false;
         this.#unbindVisibility();
@@ -471,6 +486,7 @@ export class MainLoopX {
         s.panic = false;
         s.frameStartTime = 0;
         s.lastUpdateTime = 0;
+        this.#wasPanicking = false;
     }
 
     #bindVisibility() {
@@ -689,7 +705,7 @@ export class MainLoopX {
         
         if (fpsElapsed >= cfg.fpsUpdateInterval) {
             const instantFps = (s.framesSinceLastFpsUpdate * 1000) / fpsElapsed;
-            s.fps = cfg.fpsAlpha * instantFps + (1 - cfg.fpsAlpha) * s.fps;
+            s.fps = s.fps === 0 ? instantFps : cfg.fpsAlpha * instantFps + (1 - cfg.fpsAlpha) * s.fps;
             s.lastFpsUpdate = timestamp;
             s.framesSinceLastFpsUpdate = 0;
             this.#dispatch('fps', { fps: s.fps, state: s });
