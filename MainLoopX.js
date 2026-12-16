@@ -204,7 +204,7 @@ export class MainLoopX {
     setConfig(key, value) {
         this.#assertAlive('setConfig');
 
-        if (!(key in DEFAULT_CONFIG)) 
+        if (!Object.hasOwn(DEFAULT_CONFIG, key)) 
             throw new Error(`Unknown config key: "${key}"`);
 
         if (!VALIDATORS[key](value)) 
@@ -256,7 +256,7 @@ export class MainLoopX {
     on(phase, handler) {
         this.#assertAlive('on');
 
-        if (!PHASES[phase]) 
+        if (!Object.hasOwn(PHASES, phase)) 
             throw new TypeError(`Unknown phase: "${phase}"`);
 
         if (typeof handler !== 'function') 
@@ -297,7 +297,7 @@ export class MainLoopX {
         if (phase === undefined) {
             this.#listeners.clear();
         } else {
-            if (!PHASES[phase]) 
+            if (!Object.hasOwn(PHASES, phase)) 
                 throw new TypeError(`Unknown phase: "${phase}"`);
             this.#listeners.delete(phase);
         }
@@ -773,6 +773,9 @@ export class MainLoopX {
     }
 
     #validateTimestampBase(timestamp) {
+        if (typeof timestamp !== 'number' || !Number.isFinite(timestamp))
+            throw new TypeError('Scheduler timestamp must be a finite number');
+        
         const now = this.#clock.now();
         const diff = Math.abs(timestamp - now);
 
