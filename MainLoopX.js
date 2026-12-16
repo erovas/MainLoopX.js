@@ -14,6 +14,7 @@ const DEFAULT_CONFIG = Object.freeze({
     frameBudget:        0,          // ms; 0 = 'slowframe' desactivado
     pauseOnHidden:      false,      // auto pause/resume en visibilitychange
     timeScale:          1,          // velocidad global de simulación; 0 = pausa
+    maxFrameDelta:      250,        // ms; 0 = sin cap. Limita el delta que entra al acumulador por frame
 });
 
 const VALIDATORS = {
@@ -26,6 +27,7 @@ const VALIDATORS = {
     frameBudget:        (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0,
     pauseOnHidden:      (v) => typeof v === 'boolean',
     timeScale:          (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0,
+    maxFrameDelta:      (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0,
 };
 
 // ---------------------------------------------------------------------------
@@ -158,6 +160,8 @@ export class MainLoopX {
         numUpdateSteps: 0,
         fps: 0,
         panic: false,
+        frameStartTime: 0, 
+        lastUpdateTime:  0,
     };
 
     /**
@@ -262,6 +266,30 @@ export class MainLoopX {
      */
     off(phase, handler) {
         this.#listeners.get(phase)?.delete(handler);
+        return this;
+    }
+
+    once(phase, handler) {
+
+        if (typeof handler !== 'function') 
+            throw new TypeError('Handler must be a function');
+
+        const wrapper = (payload) => {
+            this.off(phase, wrapper);
+            return handler(payload);
+        };
+        return this.on(phase, wrapper);
+    }
+
+    clearListeners(phase) {
+        this.#assertAlive();
+        if (phase === undefined) {
+            this.#listeners.clear();
+        } else {
+            if (!PHASES[phase]) 
+                throw new TypeError(`Unknown phase: "${phase}"`);
+            this.#listeners.delete(phase);
+        }
         return this;
     }
 
@@ -586,11 +614,11 @@ export class MainLoopX {
 
         const s = this.#state;
         const cfg = this.#config;
-        const scale = cfg.timeScale;                                             // ← timeScale
+        const scale = cfg.timeScale;
         const effectiveSimStep = scale > 0 ? cfg.simulationTimeStep / scale : Infinity;                                                           // ← timeScale
         const measureBudget = cfg.frameBudget > 0;
-        const frameStart = measureBudget ? this.#clock.now() : 0;
-
+        const frameStart = this.#clock.now();
+        s.frameStartTime = frameStart;
         s.elapsedTime = timestamp - s.lastTimestampCompensated;
 
         if (!this.#dispatch('raw', { timestamp, state: s })) 
@@ -606,8 +634,11 @@ export class MainLoopX {
             return;
 
         // Si la simulación está pausada (scale === 0), descartar el acumulador.
-        if (scale > 0)
-            s.frameDelta += timestamp - s.lastFrameTimeMs;
+        if (scale > 0) {
+            const rawDelta = timestamp - s.lastFrameTimeMs;
+            const cappedDelta = cfg.maxFrameDelta > 0 ? Math.min(rawDelta, cfg.maxFrameDelta) : rawDelta;
+            s.frameDelta += cappedDelta;
+        }
 
         s.lastFrameTimeMs = timestamp;
         s.lastTimestampCompensated = cfg.frameDelay > 0 ? timestamp - (s.elapsedTime % cfg.frameDelay) : timestamp;
@@ -632,6 +663,7 @@ export class MainLoopX {
             if (!this.#dispatch('update', { timeStep: cfg.timeStep, state: s })) 
                 return;
 
+            s.lastUpdateTime = this.#clock.now();
             s.frameDelta -= effectiveSimStep;
             s.numUpdateSteps++;
 

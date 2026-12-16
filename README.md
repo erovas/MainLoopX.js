@@ -118,10 +118,13 @@ const loop = new MainLoopX({
 | `frameBudget` | `0` | `>= 0` | Wall-clock budget (ms); `0` disables `slowframe`. |
 | `pauseOnHidden` | `false` | boolean | Auto-pause/resume on `visibilitychange`. |
 | `timeScale` | `1` | `>= 0` | Global simulation speed multiplier. `2` = 2× as many updates per second (same `timeStep` per update). `0` pauses simulation while rendering continues (`alpha = 0`). |
+| `maxFrameDelta` | `250` | `>= 0` | Max ms added to `frameDelta` per frame. `0` disables the cap. Prevents a stalled/hidden tab from injecting seconds of catch-up work on resume. |
 
 **Convenience**: `setMaxFPS(fps)` is shorthand for `setConfig('frameDelay', 1000 / fps)`.
 
 Every successful `setConfig` call emits `configchange` with `{ key, value, oldValue, config }`. Reassigning the same value is a no-op (no event).
+
+> **`maxFrameDelta` vs `maxUpdateSteps`**: `maxFrameDelta` caps **input** — how much real time enters the accumulator in a single frame. `maxUpdateSteps` caps **work** — how many `update` calls run in a single frame. They are orthogonal. With `maxFrameDelta: 250` and `maxUpdateSteps: 240`, a 5-second tab-hide injects 250 ms (~15 updates at 60 Hz) and dispatches no `panic`. Raise `maxUpdateSteps` above ~15 and you'd need a much larger budget to avoid `panic`; lower it below 15 and the same 250 ms cap triggers `panic`. Tune both together.
 
 ### Time scaling
 
@@ -137,6 +140,16 @@ second:
 loop.setConfig('timeScale', 0.5);   // slow-mo
 loop.timeScale = 2;                 // 2× speed (if getter/setter is enabled)
 loop.timeScale = 0;                 // pause simulation, keep rendering
+
+### Handling a stalled tab
+
+```javascript
+const loop = new MainLoopX({
+  config: {
+    maxFrameDelta: 250,       // 5-second block → only 250ms enters the accumulator
+    pauseOnHidden: true,      // bonus: pause when the tab is hidden
+  },
+});
 
 ---
 
@@ -268,8 +281,17 @@ not stop the loop.
   numUpdateSteps,            // updates run in current frame
   fps,                       // EMA frames per second (float)
   panic,                     // true if last frame hit maxUpdateSteps
+  frameStartTime,            // clock.now() at the start of #animate (this frame)
+  lastUpdateTime,            // clock.now() right after the last update of this frame
 }
 ```
+
+`frameStartTime` and `lastUpdateTime` expose the two timestamps needed by
+external profilers. They enable plugins to compute `frameTime` (total time
+spent in `#animate`) and `updateTime` (time consumed by the `update` phase)
+without monkey-patching the loop. Both are captured on every frame,
+regardless of `frameBudget` — the `slowframe` event still fires only when
+`frameBudget > 0` and the elapsed time exceeds it.
 
 The internal state is never exposed mutable. Every event payload carries a
 frozen snapshot of `state` at dispatch time, and the real state lives
@@ -344,6 +366,8 @@ new MainLoopX({ scheduler?, config? })
 |--------|---------|-------------|
 | `on(phase, handler)` | `this` | Register a handler for a phase. |
 | `off(phase, handler)` | `this` | Unregister a handler. |
+| `once(phase, handler)` | `this` | Register a handler that auto-unregisters after its first invocation. Delegates to `on()` after wrapping. |
+| `clearListeners([phase])` | `this` | Remove all handlers for a phase, or for **all** phases when called with no argument. Also clears the per-phase error counter for affected phases. |
 | `setConfig(key, value)` | `this` | Set a validated config value. Emits `configchange`. |
 | `setMaxFPS(fps)` | `this` | Shorthand for `setConfig('frameDelay', 1000 / fps)`. |
 | `setErrorPolicy(policy, { threshold })` | `this` | Configure error handling. |
