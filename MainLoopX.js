@@ -684,6 +684,9 @@ export class MainLoopX {
         s.panic = false;
         s.numUpdateSteps = 0;
         while (s.frameDelta >= effectiveSimStep) {
+            s.frameDelta -= effectiveSimStep;
+            s.numUpdateSteps++;
+
             if (!this.#dispatch('update', { timeStep: cfg.timeStep, state: s })) 
                 return;
 
@@ -691,9 +694,7 @@ export class MainLoopX {
                 return;
 
             s.lastUpdateTime = this.#clock.now();
-            s.frameDelta -= effectiveSimStep;
-            s.numUpdateSteps++;
-
+            
             if (s.numUpdateSteps >= cfg.maxUpdateSteps) {
                 if (s.frameDelta >= effectiveSimStep) {
                     s.panic = true;

@@ -191,6 +191,13 @@ Returning `false` or throwing **aborts the rest of the frame**.
 
 > **`alpha` interpolation**: `alpha = frameDelta / simulationTimeStep`, always in `[0, 1)`. It represents the fraction of the next simulation step that has already elapsed, so a renderer can interpolate between the previous and current simulation states. `alpha` is guaranteed to be `< 1` even on `panic` frames — excess pending work is discarded after the panic event is dispatched (only the fractional remainder is kept) to break the spiral of death and keep interpolation valid.
 
+> **No rollback**: aborting a frame via `return false` (or `pause()`/`stop()`
+> from inside a handler) does not undo work already performed by earlier
+> handlers in the same phase. Side effects (physics mutation, collision state,
+> audio triggers) that already ran stay applied. The kernel's only guarantee is
+> that **consumed simulation steps are not re-executed** on the next frame —
+> it does not restore previous state.
+
 ### Lifecycle phases — `canAbort: false`
 
 | Phase | When | Payload |
@@ -238,11 +245,32 @@ Returning `false` or throwing **aborts the rest of the frame**.
 | Handler returns | Effect |
 |-----------------|--------|
 | `undefined` (default) | Continue normally. |
-| `false` on `canAbort: true` phase | Abort the current frame. |
+| `false` on `canAbort: true` phase | Abort the rest of the frame. The phase's current unit of work is considered consumed (for `update`: the step's `frameDelta` is already subtracted before dispatch, so the step will NOT be retried on the next frame). |
 | `false` on `canAbort: false` phase | **Ignored.** |
 | `true` / other truthy values | Continue normally. |
 | `Promise` | Rejection is routed through error policy **unless the phase is `'error'`**, in which case it's logged and swallowed (loop guard). Cannot abort the current frame. |
 | `throw` | Applies error policy (see below). |
+
+> **`return false` vs `return undefined`** in `update`:
+>
+> - `return false` aborts the **entire frame** (remaining updates, draw, end, etc.). The step that triggered the abort **is consumed**: it will not be simulated again on the next frame. If a previous handler already ran (e.g., physics), that work is preserved and not duplicated.
+> - `return undefined` (the default) skips **only this handler** and lets the rest of the frame proceed normally. Use this when you want to conditionally skip some logic without stalling the entire frame.
+>
+> If you want to skip physics without aborting the frame, return `undefined` — not `false`:
+>
+> ```javascript
+> loop.on('update', () => {
+>   if (skipPhysics) 
+>     return;   // skip this handler, frame continues
+>   physics.update();
+> });
+>
+> loop.on('update', () => {
+>   if (skipPhysics) 
+>     return false;  // aborts draw/end too, and consumes the step anyway
+>   physics.update();
+> });
+> ```
 
 ---
 
