@@ -117,10 +117,26 @@ const loop = new MainLoopX({
 | `maxUpdateSteps` | `240` | int `>= 1` | Max `update` calls per frame before `panic`. |
 | `frameBudget` | `0` | `>= 0` | Wall-clock budget (ms); `0` disables `slowframe`. |
 | `pauseOnHidden` | `false` | boolean | Auto-pause/resume on `visibilitychange`. |
+| `timeScale` | `1` | `>= 0` | Global simulation speed multiplier. `2` = 2× as many updates per second (same `timeStep` per update). `0` pauses simulation while rendering continues (`alpha = 0`). |
 
 **Convenience**: `setMaxFPS(fps)` is shorthand for `setConfig('frameDelay', 1000 / fps)`.
 
 Every successful `setConfig` call emits `configchange` with `{ key, value, oldValue, config }`. Reassigning the same value is a no-op (no event).
+
+### Time scaling
+
+`timeScale` multiplies the **update frequency** without changing `timeStep` —
+each `update` still receives the same `dt`, but more or fewer of them run per
+second:
+
+- `timeScale = 2` → 2× speed (twice as many updates/sec, same `dt`)
+- `timeScale = 0.5` → half speed
+- `timeScale = 0` → simulation paused, rendering continues with `alpha = 0`
+
+```javascript
+loop.setConfig('timeScale', 0.5);   // slow-mo
+loop.timeScale = 2;                 // 2× speed (if getter/setter is enabled)
+loop.timeScale = 0;                 // pause simulation, keep rendering
 
 ---
 

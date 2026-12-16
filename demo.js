@@ -123,7 +123,8 @@ var canvas = document.getElementById('canvas'),
     fpsCounter = document.getElementById('fpscounter'),
     fpsValue = document.getElementById('fpsvalue'),
     factorValue = document.getElementById('factorvalue'),
-    stepValue = document.getElementById('stepvalue');
+    stepValue = document.getElementById('stepvalue'),
+    timeValue =  document.getElementById('timevalue');
 
 
 
@@ -194,6 +195,22 @@ document.getElementById('step').addEventListener('change', function() {
     var val = parseFloat(this.value);
     stepValue.textContent = val;
     MLX.setConfig('simulationTimeStep', 1000 / val);
+});
+
+// Time Scale
+document.getElementById('time').addEventListener('input', function() {
+    var val = parseFloat(this.value);
+    timeValue.textContent = val;
+    MLX.timeScale = val;
+    MLX.setConfig('timeScale', val);
+    timeValue.textContent = MLX.timeScale;
+});
+
+document.getElementById('time').addEventListener('change', function() {
+    var val = parseFloat(this.value);
+    timeValue.textContent = val;
+    MLX.setConfig('timeScale', val);
+    MLX.timeScale = val;
 });
 
 //#endregion

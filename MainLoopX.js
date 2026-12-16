@@ -13,6 +13,7 @@ const DEFAULT_CONFIG = Object.freeze({
     maxUpdateSteps:     240,        // techo anti "spiral of death"
     frameBudget:        0,          // ms; 0 = 'slowframe' desactivado
     pauseOnHidden:      false,      // auto pause/resume en visibilitychange
+    timeScale:          1,          // velocidad global de simulación; 0 = pausa
 });
 
 const VALIDATORS = {
@@ -24,6 +25,7 @@ const VALIDATORS = {
     maxUpdateSteps:     (v) => Number.isInteger(v) && v >= 1,
     frameBudget:        (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0,
     pauseOnHidden:      (v) => typeof v === 'boolean',
+    timeScale:          (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0,
 };
 
 // ---------------------------------------------------------------------------
@@ -399,6 +401,12 @@ export class MainLoopX {
         return this;
     }
 
+    get timeScale() { return this.#config.timeScale; }
+
+    set timeScale(value) {
+        this.setConfig('timeScale', value);
+    }
+
     //#endregion
 
     // ------------------------------------------------------------------------- //
@@ -578,6 +586,8 @@ export class MainLoopX {
 
         const s = this.#state;
         const cfg = this.#config;
+        const scale = cfg.timeScale;                                             // ← timeScale
+        const effectiveSimStep = scale > 0 ? cfg.simulationTimeStep / scale : Infinity;                                                           // ← timeScale
         const measureBudget = cfg.frameBudget > 0;
         const frameStart = measureBudget ? this.#clock.now() : 0;
 
@@ -588,15 +598,19 @@ export class MainLoopX {
 
         this.#dispatch('tick', { timestamp, state: s });
 
+        if (scale === 0) 
+            s.frameDelta = 0;
+
         // FPS cap: no simular ni acumular delta si no toca renderizar.
         if (s.elapsedTime < cfg.frameDelay) 
             return;
 
-        s.frameDelta += timestamp - s.lastFrameTimeMs;
+        // Si la simulación está pausada (scale === 0), descartar el acumulador.
+        if (scale > 0)
+            s.frameDelta += timestamp - s.lastFrameTimeMs;
+
         s.lastFrameTimeMs = timestamp;
-        s.lastTimestampCompensated = cfg.frameDelay > 0
-            ? timestamp - (s.elapsedTime % cfg.frameDelay)
-            : timestamp;
+        s.lastTimestampCompensated = cfg.frameDelay > 0 ? timestamp - (s.elapsedTime % cfg.frameDelay) : timestamp;
 
         if (!this.#dispatch('begin', { timestamp, state: s })) 
             return;
@@ -610,20 +624,19 @@ export class MainLoopX {
             s.framesSinceLastFpsUpdate = 0;
             this.#dispatch('fps', { fps: s.fps, state: s });
         }
-        
         s.framesSinceLastFpsUpdate++;
 
         s.panic = false;
         s.numUpdateSteps = 0;
-        while (s.frameDelta >= cfg.simulationTimeStep) {
+        while (s.frameDelta >= effectiveSimStep) {
             if (!this.#dispatch('update', { timeStep: cfg.timeStep, state: s })) 
                 return;
 
-            s.frameDelta -= cfg.simulationTimeStep;
+            s.frameDelta -= effectiveSimStep;
             s.numUpdateSteps++;
 
             if (s.numUpdateSteps >= cfg.maxUpdateSteps) {
-                if (s.frameDelta >= cfg.simulationTimeStep) {
+                if (s.frameDelta >= effectiveSimStep) {
                     s.panic = true;
                     this.#wasPanicking = true;
                     this.#dispatch('panic', {
@@ -631,7 +644,7 @@ export class MainLoopX {
                         numUpdateSteps: s.numUpdateSteps,
                         state: s,
                     });
-                    s.frameDelta %= cfg.simulationTimeStep;
+                    s.frameDelta %= effectiveSimStep;
                 }
                 break;
             }
@@ -642,7 +655,7 @@ export class MainLoopX {
             this.#dispatch('catchup', { timestamp, state: s });
         }
 
-        const alpha = s.frameDelta / cfg.simulationTimeStep;
+        const alpha = scale > 0 ? s.frameDelta / effectiveSimStep : 0;
 
         if (!this.#dispatch('draw', { alpha, state: s })) 
             return;
